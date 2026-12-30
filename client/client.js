@@ -122,6 +122,34 @@ select.wb-field:hover{border-color:var(--dsw-alias-border-l1)}
 			};
 		}
 
+		/**
+		 * 把一个标签座席接上它自己的导航参数：`{ url }` 打开指定页面，
+		 * `{ fresh: true }` 是"新开的空标签"（不回落到上次的页面）。
+		 */
+		function BrowserTabEntry(props) {
+			const useTabInfo = props !== undefined && props !== null && typeof props.useTabInfo === "function"
+				? props.useTabInfo
+				: null;
+			let info = null;
+			try {
+				info = useTabInfo === null ? null : useTabInfo();
+			} catch (error) {
+				info = null;
+			}
+			const navigation = info === null || info === undefined ? null : info.tab.navigation;
+			const params = navigation === null ? null : navigation.params;
+			const initialUrl = params !== null && params !== undefined && typeof params.url === "string" ? params.url : "";
+			// 只有「从引导页直接打开的标签」（没有导航参数）才恢复上次的页面；
+			// 点「＋」或点链接弹出的新标签一律从空白开始，不复制别的标签的会话。
+			const restore = params !== null && params !== undefined
+				&& params.fresh !== true
+				&& typeof params.url !== "string";
+			const fresh = !restore;
+			const revision = navigation === null ? 0 : navigation.revision;
+			if (info === null) console.warn("[browser] 读不到标签导航参数，按新标签处理（从空白页开始）");
+			return h(BrowserTab, { info, initialUrl, revision, fresh });
+		}
+
 		/** Map a keyboard event to a CDP dispatchKeyEvent payload. */
 		function keyPayload(event, type) {
 			const payload = {
@@ -136,10 +164,15 @@ select.wb-field:hover{border-color:var(--dsw-alias-border-l1)}
 			return payload;
 		}
 
-		function BrowserTab() {
+		/**
+		 * 每个浏览器标签自带一份导航参数：`{ url }` 表示这个标签要打开哪一页，
+		 * `{ fresh: true }` 表示新开的空标签（不要回落到"上次的页面"）。
+		 */
+		function BrowserTab({ info, initialUrl, revision, fresh }) {
+			const actions = info === null || info === undefined ? null : info.tab.actions;
 			const [connected, setConnected] = react.useState(false);
 			const [status, setStatus] = react.useState("未连接");
-			const [url, setUrl] = react.useState("");
+			const [url, setUrl] = react.useState(() => (typeof initialUrl === "string" ? initialUrl : ""));
 			const [title, setTitle] = react.useState("");
 			const [ready, setReady] = react.useState(false);
 			const [settings, setSettings] = react.useState(() => ({ ...DEFAULT_SETTINGS }));
@@ -429,7 +462,32 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 			// `connect` closes over the settings and url, so the auto-connect effect
 			// reads it through a ref: otherwise every settings change would tear the
 			// retry loop down while the live socket stays open.
+			// 同一个标签被再次导航（带了新 url）时切过去；首次渲染由 useState 初始化处理。
+			const navRevisionRef = react.useRef(revision);
+			react.useEffect(() => {
+				if (revision === navRevisionRef.current) return;
+				navRevisionRef.current = revision;
+				if (typeof initialUrl === "string" && initialUrl.length > 0) {
+					setUrl(initialUrl);
+					if (connected) {
+						const next = initialUrl.trim();
+						const target = /^[a-z]+:\/\//i.test(next) ? next : `https://${next}`;
+						send({ op: "nav", url: target });
+					}
+				}
+			}, [revision, initialUrl, connected]);
+
 			const connectRef = react.useRef(() => {});
+
+			// 从任一浏览器标签里开新标签：同一个 page kind，`multiple` 保证是独立的一份。
+			const openNewTab = react.useCallback((target) => {
+				if (actions === null || typeof actions.openTab !== "function") return;
+				const wanted = typeof target === "string" ? target.trim() : "";
+				actions.openTab(KIND, { params: wanted.length > 0 ? { url: wanted } : { fresh: true } });
+			}, [actions]);
+			const openPopupTab = react.useCallback((target) => {
+				if (typeof target === "string" && target.length > 0) openNewTab(target);
+			}, [openNewTab]);
 
 			const connect = react.useCallback(() => {
 				const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -446,6 +504,7 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 					send({
 						op: "connect",
 						url: url.trim() || "about:blank",
+						fresh: fresh === true,
 						width: rect === null || rect.width < 100 ? settings.width : Math.round(rect.width),
 						height: rect === null || rect.height < 100 ? settings.height : Math.round(rect.height),
 						quality: settings.quality,
@@ -462,6 +521,11 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 					let message;
 					try { message = JSON.parse(event.data); } catch (e) { return; }
 					if (message.op === "ready") { setReady(true); setErrorState(false); setClosedState(false); everReadyRef.current = true; setStatus(`已连接${message.browser ? ` ${message.browser}` : ""}`); return; }
+					if (message.op === "popup" && typeof message.url === "string") {
+						// 页面里点了 target=_blank / window.open 的链接：另开一个浏览器标签去打开它。
+						openPopupTab(message.url);
+						return;
+					}
 					if (message.op === "meta" && typeof message.url === "string") { setUrl(message.url); return; }
 					if (message.op === "title" && typeof message.title === "string") { setTitle(message.title); return; }
 					if (message.op === "zoom" && typeof message.zoom === "number") {
@@ -1039,6 +1103,7 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 					h("button", { className: "wb-btn", type: "button", onClick: () => send({ op: "back" }), title: "后退" }, "←"),
 					h("button", { className: "wb-btn", type: "button", onClick: () => send({ op: "forward" }), title: "前进" }, "→"),
 					h("button", { className: "wb-btn", type: "button", onClick: () => send({ op: "reload" }), title: "刷新" }, "⟳"),
+					h("button", { className: "wb-btn", type: "button", onClick: () => openNewTab(""), title: "新建浏览器标签（各自独立）" }, "＋"),
 					h("input", {
 						className: "wb-url",
 						value: url,
@@ -1242,7 +1307,7 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 				if (!scope || !scope.slots || typeof scope.slots.register !== "function") return;
 				scope.slots.inject("sidebar.right.pane.tab", () => scope.slots.register(
 					{ name: "sidebar.right.pane.tab", key: TAB_ID },
-					() => h(BrowserTab)));
+					(props) => h(BrowserTabEntry, props)));
 			});
 		}
 
