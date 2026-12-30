@@ -128,6 +128,7 @@ window.__ModuleLoader__.load({
 			const [savedNote, setSavedNote] = react.useState("");
 			const [settingsReady, setSettingsReady] = react.useState(false);
 			const [restarting, setRestarting] = react.useState(false);
+			const [clearing, setClearing] = react.useState(false);
 			// 状态灯：运行=绿；卡顿/资源紧张、崩溃/未启动=红。
 			const [errorState, setErrorState] = react.useState(false);
 			const [closedState, setClosedState] = react.useState(false);
@@ -665,12 +666,32 @@ window.__ModuleLoader__.load({
 					.then((result) => {
 						setRestarting(false);
 						if (result === null || result.ok !== true) { setSavedNote(`重启失败：${result && result.error ? result.error : "未知错误"}`); return; }
-						setSavedNote("已重启 · 缓存已清");
+						setSavedNote("已重启浏览器（缓存未动）");
 						try { wsRef.current?.close(); } catch (e) {}
 						wsRef.current = null;
 						setTimeout(() => { connectRef.current?.(); }, 300);
 					})
 					.catch(() => { setRestarting(false); setSavedNote("重启失败"); });
+			};
+
+			// 清理缓存是单独动作，不动 cookie / localStorage / IndexedDB，登录态保留。
+			const clearCache = () => {
+				setClearing(true);
+				setSavedNote("正在清理缓存…");
+				fetch("/dsh-browser/control", {
+					method: "POST",
+					credentials: "same-origin",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ action: "clear" }),
+				})
+					.then(readResult)
+					.then((result) => {
+						setClearing(false);
+						if (result === null || result.ok !== true) { setSavedNote(`清理缓存失败：${result && result.error ? result.error : "未知错误"}`); return; }
+						setSavedNote(result.note || `已清理 ${result.cleared ?? 0} 个缓存目录`);
+						probe();
+					})
+					.catch(() => { setClearing(false); setSavedNote("清理缓存失败"); });
 			};
 
 
@@ -762,7 +783,11 @@ window.__ModuleLoader__.load({
 						h("span", { className: "wb-actions" },
 							h("button", { className: "wb-btn", type: "button", onClick: openBrowser, title: "启动本地无头浏览器（远程 CDP 只探测）" }, "打开"),
 							h("button", { className: "wb-btn", type: "button", onClick: closeBrowser, title: "关闭本地无头浏览器（远程 CDP 只断开面板连接）" }, "关闭"),
-							h("button", { className: "wb-btn", type: "button", disabled: restarting, onClick: restartBrowser, title: "重启无头浏览器并清理磁盘缓存（保留登录态）" }, restarting ? "重启中…" : "重启"))),
+							h("button", { className: "wb-btn", type: "button", disabled: restarting, onClick: restartBrowser, title: "只重启无头浏览器（不清缓存）" }, restarting ? "重启中…" : "重启"))),
+					h("div", { className: "wb-row" },
+						h("span", { className: "wb-label" }, "缓存"),
+						h("span", { className: "wb-actions" },
+							h("button", { className: "wb-btn", type: "button", disabled: clearing, onClick: clearCache, title: "清理磁盘缓存（Cache/Code Cache/GPU Cache 等），不动 cookie 和登录态" }, clearing ? "清理中…" : "清理缓存"))),
 					h("div", { className: "wb-row" },
 						h("span", { className: "wb-label" }, "JPEG 质量"),
 						h("input", {
