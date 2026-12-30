@@ -292,16 +292,31 @@ window.__ModuleLoader__.load({
 				let cancelled = false;
 				let timer = null;
 			const start = () => {
-					if (cancelled || wsRef.current !== null) return;
-					connectRef.current();
+					if (cancelled || wsRef.current !== null || closedByUserRef.current) return;
+					// 先问一下 Host：用户手动关过浏览器就不再自动连（刷新页面/别的标签页也遵守）。
+					fetch("/dsh-browser/status", { credentials: "same-origin" })
+						.then((response) => (response.ok ? response.json() : null))
+						.then((data) => {
+							if (cancelled || wsRef.current !== null || closedByUserRef.current) return;
+							if (data !== null && data.closed === true) {
+								closedByUserRef.current = true;
+								setStatus("浏览器已关闭");
+								return;
+							}
+							connectRef.current();
+						})
+						.catch(() => {
+							if (!cancelled && wsRef.current === null && closedByUserRef.current === false) connectRef.current();
+						});
 				};
 				const scheduleRetry = () => {
-					if (cancelled) return;
+					if (cancelled || closedByUserRef.current) return;
 					if (timer !== null) clearTimeout(timer);
 					timer = setTimeout(start, 2000);
 				};
 				start();
 				const interval = setInterval(() => {
+					if (closedByUserRef.current) return;
 					const ws = wsRef.current;
 					if (ws === null) scheduleRetry();
 				}, 3000);
@@ -504,7 +519,7 @@ window.__ModuleLoader__.load({
 						setProbeNote(data.reachable === true
 							? `可达 · ${data.browser ?? ""}${data.protocol ? ` · 协议 ${data.protocol}` : ""}`
 								+ (typeof st.dropped === "number" ? ` · 丢帧 ${st.dropped}` : "")
-							: (data.error ?? "不可达"));
+							: (data.closed === true ? "已关闭（点「打开」启动）" : (data.error ?? "不可达")));
 					})
 					.catch(() => setProbeNote("状态查询失败"));
 			}, []);
