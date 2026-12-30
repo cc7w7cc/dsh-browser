@@ -138,7 +138,7 @@ window.__ModuleLoader__.load({
 			const rootRef = react.useRef(null);
 			const wsRef = react.useRef(null);
 			// 用户点了「关闭浏览器」后，不再自动重连（否则 3 秒后又会把无头拉起来）。
-			const closedByUserRef = react.useRef(true);
+			const closedByUserRef = react.useRef(false);
 			const canvasRef = react.useRef(null);
 			const lastSent = react.useRef({ width: 0, height: 0 });
 			const frameRef = react.useRef({ width: 1280, height: 800 });
@@ -151,6 +151,31 @@ window.__ModuleLoader__.load({
 			const moveRef = react.useRef({ at: 0, pending: null, timer: null });
 			const drawRef = react.useRef({ busy: false, latest: null });
 			const statsRef = react.useRef({ frames: [], sent: 0, rtt: [] });
+			const sampleStats = () => {
+				const now = Date.now();
+				const frames = statsRef.current.frames;
+				while (frames.length > 0 && frames[0].at < now - 5000) frames.shift();
+				const buckets = [0, 0, 0, 0, 0];
+				for (const f of frames) {
+					const age = Math.floor((now - f.at) / 1000);
+					if (age >= 0 && age < 5) buckets[4 - age] += 1;
+				}
+				const complete = buckets.slice(0, 4);
+				const partial = buckets[4];
+				const partialFraction = (now % 1000) / 1000;
+				const fps = (complete.reduce((a, b) => a + b, 0) + partial / Math.max(partialFraction, 0.2)) / 5;
+				const bytes = frames.length === 0 ? 0 : frames.reduce((sum, f) => sum + f.bytes, 0) / frames.length;
+				const rtt = statsRef.current.rtt;
+				const rttMs = rtt.length === 0 ? 0 : rtt.reduce((sum, v) => sum + v, 0) / rtt.length;
+				const fpsRounded = Math.round(fps * 10) / 10;
+				const frameKb = Math.round(bytes / 1024 * 10) / 10;
+				return {
+					fps: fpsRounded,
+					frameKb,
+					rttMs: Math.round(rttMs),
+					bandwidthKb: Math.round(fpsRounded * frameKb * 10) / 10,
+				};
+			};
 
 			react.useEffect(() => { styleOnce(); }, []);
 
@@ -291,7 +316,11 @@ window.__ModuleLoader__.load({
 			}, [settings, url, send]);
 			connectRef.current = connect;
 			// 手动重连 / 打开浏览器：清掉「用户已关闭」标记再连。
-			const manualConnect = () => { closedByUserRef.current = false; connectRef.current(); };
+			const manualConnect = () => {
+				if (closedState) { setStatus("浏览器已关闭，先到 ⚙ 里点「打开」"); return; }
+				closedByUserRef.current = false;
+				connectRef.current();
+			};
 
 			// Connect as soon as the tab opens, but only after the saved settings
 			// arrived: connecting with the defaults would ignore a saved quality/zoom.
@@ -386,25 +415,7 @@ window.__ModuleLoader__.load({
 				if (!ready) return undefined;
 				const timer = setInterval(() => {
 					send({ op: "ping", t: Date.now() });
-					const now = Date.now();
-					const frames = statsRef.current.frames;
-					while (frames.length > 0 && frames[0].at < now - 5000) frames.shift();
-					// Per-second buckets: `(n-1)/(last-first)` counted a burst as 95 fps and
-					// kept a stale high number while the stream was stalled. What the
-					// picture actually shows is how many frames arrived each second.
-					const buckets = [0, 0, 0, 0, 0];
-					for (const f of frames) {
-						const age = Math.floor((now - f.at) / 1000);
-						if (age >= 0 && age < 5) buckets[4 - age] += 1;
-					}
-					const complete = buckets.slice(0, 4);
-					const partial = buckets[4];
-					const partialFraction = (now % 1000) / 1000;
-					const fps = (complete.reduce((a, b) => a + b, 0) + partial / Math.max(partialFraction, 0.2)) / 5;
-					const bytes = frames.length === 0 ? 0 : frames.reduce((sum, f) => sum + f.bytes, 0) / frames.length;
-					const rtt = statsRef.current.rtt;
-					const rttMs = rtt.length === 0 ? 0 : rtt.reduce((sum, v) => sum + v, 0) / rtt.length;
-					const next = { fps: Math.round(fps * 10) / 10, frameKb: Math.round(bytes / 1024 * 10) / 10, rttMs: Math.round(rttMs) };
+					const next = sampleStats();
 					setStats((previous) => (previous.fps === next.fps && previous.frameKb === next.frameKb && previous.rttMs === next.rttMs ? previous : next));
 				}, 1000);
 				return () => clearInterval(timer);
@@ -535,10 +546,11 @@ window.__ModuleLoader__.load({
 						const rtt = statsRef.current.rtt;
 						const avgRtt = rtt.length === 0 ? 0 : rtt.reduce((a, b) => a + b, 0) / rtt.length;
 						setLagging(dropped > prev || avgRtt > 150);
+						const sampled = sampleStats();
 						setProbeNote(data.reachable === true
-							? `可达 · ${data.browser ?? ""}${data.protocol ? ` · 协议 ${data.protocol}` : ""}`
-								+ (typeof st.dropped === "number" ? ` · 丢帧 ${st.dropped}` : "")
-							: (data.closed === true ? "已关闭（点「打开」启动）" : (data.error ?? "不可达")));
+							? `${data.browser ?? "运行中"} · ${sampled.fps}fps · 带宽 ${sampled.bandwidthKb}KB/s · 延迟 ${sampled.rttMs}ms`
+								+ (typeof st.dropped === "number" && st.dropped > 0 ? ` · 丢帧 ${st.dropped}` : "")
+							: (data.closed === true ? "已关闭（到 ⚙ 里点「打开」启动）" : (data.error ?? "不可达")));
 					})
 					.catch(() => setProbeNote("状态查询失败"));
 			}, []);
@@ -597,6 +609,11 @@ window.__ModuleLoader__.load({
 				postSettings(next);
 			};
 
+			// 服务端出错时也把 JSON 里的 error 读出来，别显示成「未知错误」。
+			const readResult = (response) => response.json()
+				.catch(() => null)
+				.then((body) => (body !== null && typeof body === "object" ? body : { ok: false, error: `HTTP ${response.status}` }));
+
 			const openBrowser = () => {
 				closedByUserRef.current = false;
 				setClosedState(false);
@@ -607,9 +624,9 @@ window.__ModuleLoader__.load({
 					headers: { "content-type": "application/json" },
 					body: JSON.stringify({ action: "open" }),
 				})
-					.then((response) => (response.ok ? response.json() : null))
+					.then(readResult)
 					.then((result) => {
-						if (result === null || result.ok !== true) { setSavedNote(`打开失败：${result && result.error ? result.error : "未知错误"}`); return; }
+						if (result === null || result.ok !== true) { closedByUserRef.current = true; setSavedNote(`打开失败：${result && result.error ? result.error : "未知错误"}`); return; }
 						setSavedNote(result.note || "浏览器已打开");
 						try { wsRef.current?.close(); } catch (e) {}
 						wsRef.current = null;
@@ -626,7 +643,7 @@ window.__ModuleLoader__.load({
 					headers: { "content-type": "application/json" },
 					body: JSON.stringify({ action: "close" }),
 				})
-					.then((response) => (response.ok ? response.json() : null))
+					.then(readResult)
 					.then((result) => {
 						if (result === null || result.ok !== true) { closedByUserRef.current = false; setSavedNote(`关闭失败：${result && result.error ? result.error : "未知错误"}`); return; }
 						setSavedNote(result.note || "浏览器已关闭");
@@ -644,7 +661,7 @@ window.__ModuleLoader__.load({
 				closedByUserRef.current = false;
 				setRestarting(true);
 				fetch("/dsh-browser/restart", { method: "POST", credentials: "same-origin" })
-					.then((response) => (response.ok ? response.json() : null))
+					.then(readResult)
 					.then((result) => {
 						setRestarting(false);
 						if (result === null || result.ok !== true) { setSavedNote(`重启失败：${result && result.error ? result.error : "未知错误"}`); return; }
@@ -701,9 +718,7 @@ window.__ModuleLoader__.load({
 					h("button", { className: "wb-btn", type: "button", onClick: () => applyZoom(zoom + 0.1), title: "放大（Ctrl +）", disabled: zoom >= MAX_ZOOM }, "+"),
 					connected
 						? h("button", { className: "wb-btn", type: "button", onClick: () => { wsRef.current?.close(); } }, "断开")
-						: closedState
-							? h("button", { className: "wb-btn wb-btn-main", type: "button", onClick: openBrowser, title: "启动浏览器并连接" }, "打开")
-							: h("button", { className: "wb-btn", type: "button", onClick: manualConnect }, "重连"),
+						: h("button", { className: "wb-btn", type: "button", onClick: manualConnect }, "重连"),
 					h("button", { className: `wb-btn${panelOpen ? " wb-on" : ""}`, type: "button", onClick: openPanel, title: "设置" }, "⚙")),
 				h("div", { className: "wb-stage" },
 					h("canvas", {
@@ -723,8 +738,8 @@ window.__ModuleLoader__.load({
 						closedState ? "浏览器已关闭，不占用资源。" : "点「重连」后连接并显示画面。",
 						h("br"), h("br"),
 						closedState
-							? "点上方「打开」启动浏览器后连接。"
-							: "默认连本机 127.0.0.1:9222；本地无头由插件按需启动。",
+							? "到 ⚙ 设置里点「打开」启动浏览器。"
+							: "默认连本机 127.0.0.1:9222。",
 						h("br"),
 						"也可以把 CDP 地址改成别的机器（远程 Chrome 需 --remote-debugging-address=0.0.0.0）。",
 						h("br"), h("br"),
