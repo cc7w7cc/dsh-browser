@@ -18,7 +18,7 @@ tools/fetch-headless.mjs  从 npm 镜像下载 chrome-headless-shell 到 headles
                               chrome-headless-shell（127.0.0.1:9222，或远程 CDP）
 ```
 
-- 默认 `cdpUrl = http://127.0.0.1:9222`；`autoLaunch=true` 且地址是本地回环、CDP 没响应时，
+- 默认 `cdpUrl = http://127.0.0.1:9222`；地址是本地回环且 CDP 没响应时，
   Host 启动内置无头浏览器（`--remote-debugging-address=127.0.0.1`，只监听本机）。
 - 离开面板 60 秒且无连接时自动停掉无头浏览器；插件卸载时也会 kill。
 - 远程 CDP 地址（非 127.0.0.1/localhost）不会启动本地浏览器，只做连接器。
@@ -28,20 +28,20 @@ tools/fetch-headless.mjs  从 npm 镜像下载 chrome-headless-shell 到 headles
 | 路由 | 方法 | 鉴权 | 说明 |
 |---|---|---|---|
 | `WS /dsh-browser/cdp` | upgrade | required | 面板 ↔ Host 的 JSON 帧通道 |
-| `GET /dsh-browser/status` | GET | required | `cdpUrl / quality / zoom / hiDpi / concurrency / fps / autoLaunch / reachable / running / browser / stats` |
+| `GET /dsh-browser/status` | GET | required | `cdpUrl / quality / zoom / hiDpi / concurrency / fps / reachable / running / browser / stats` |
 | `/dsh-browser/settings` | GET/POST | required | 读写 `~/.dsh/browser.json` |
+| `/dsh-browser/restart` | POST | required | 重启内置无头浏览器并清磁盘缓存（保留 cookie/登录） |
 
 设置项（`~/.dsh/browser.json`）：
 
 | 字段 | 范围 | 默认 | 说明 |
 |---|---|---|---|
 | `cdpUrl` | URL | `http://127.0.0.1:9222` | 本地或远程 CDP 地址 |
-| `quality` | 1–100 | 70 | JPEG 画质 |
-| `concurrency` | 1–255 | 16 | 截图回退时的并发抓帧数（连续丢帧时自动减半） |
+| `quality` | 1–100 | 30 | JPEG 画质 |
+| `concurrency` | 1–255 | 1 | 截图回退时的并发抓帧数（连续丢帧时自动减半） |
 | `fps` | 0–120 | 0 | 帧率上限；0 = 不限；screencast 用 `everyNthFrame = round(60/fps)`，超出速率的帧直接丢 |
 | `hiDpi` | bool | false | 按 devicePixelRatio 超采样（帧体积约 ×4） |
-| `autoLaunch` | bool | true | 本地 CDP 没响应时自动启动内置无头 |
-| `width` / `height` | 320–3840 / 200–2160 | 1280 / 800 | 默认视口 |
+| `width` / `height` | 320–3840 / 200–2160 | 1920 / 1080 | 默认视口 |
 | `zoom` | 0.5–2 | 1 | 页面缩放（根元素 CSS zoom，跨导航保持） |
 
 ## 帧获取

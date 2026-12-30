@@ -21,7 +21,7 @@ window.__ModuleLoader__.load({
 		const STATUS_PATH = "/dsh-browser/status";
 
 		/** Same defaults as the host: settings.json wins once it is fetched. */
-		const DEFAULT_SETTINGS = { cdpUrl: "http://127.0.0.1:9222", quality: 70, width: 1280, height: 800, zoom: 1, hiDpi: false, concurrency: 16, fps: 0, autoLaunch: true };
+		const DEFAULT_SETTINGS = { cdpUrl: "http://127.0.0.1:9222", quality: 30, width: 1920, height: 1080, zoom: 1, hiDpi: false, concurrency: 1, fps: 0 };
 
 		const MIN_ZOOM = 0.5;
 		const MAX_ZOOM = 2;
@@ -31,25 +31,33 @@ window.__ModuleLoader__.load({
 .wb-root{position:absolute;inset:0;display:flex;flex-direction:column;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-size:12px;outline:none}
 .wb-root:focus-visible{outline:none}
 .wb-bar{display:flex;gap:4px;align-items:center;padding:6px 8px;border-bottom:1px solid var(--dsw-alias-border-l1);flex:0 0 auto}
-.wb-btn{appearance:none;font:inherit;cursor:pointer;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);border-radius:8px;padding:4px 9px;font-size:12px;line-height:1.4;white-space:nowrap}
+.wb-btn{appearance:none;font:inherit;cursor:pointer;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);border-radius:8px;padding:4px 9px;font-size:12px;line-height:1.4;white-space:nowrap;transition:background .12s ease,color .12s ease,border-color .12s ease,transform .08s ease}
+.wb-btn:active{transform:scale(.96)}
+.wb-btn-main{background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-base);border-color:transparent;font-weight:600}
+.wb-btn-main:hover{background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-base);opacity:.88}
 .wb-btn:hover{color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-border-l2)}
 .wb-btn:disabled{opacity:.45;cursor:default}
 .wb-btn.wb-on{color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-brand-primary)}
 .wb-url{flex:1;min-width:80px;height:28px;box-sizing:border-box;padding:0 9px;font:inherit;font-size:12px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:8px;outline:none}
-.wb-url:focus{border-color:var(--dsw-alias-brand-primary)}
+.wb-url:focus{border-color:var(--dsw-alias-brand-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-brand-primary) 20%,transparent)}
 .wb-stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;background:#111;overflow:hidden;position:relative}
 .wb-canvas{width:100%;height:100%;object-fit:contain;background:#0b0b0c;cursor:default;display:block}
 .wb-hint{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:16px;font-size:12px;line-height:1.8;background:#0b0b0c;color:#e8e8ea}
 .wb-hint code{background:#1c1c20;border:1px solid rgba(255,255,255,.16);color:#e8e8ea;border-radius:5px;padding:1px 5px;font-size:11px;word-break:break-all}
-.wb-status{flex:0 0 auto;padding:3px 8px;font-size:10px;color:var(--dsw-alias-label-tertiary);border-top:1px solid var(--dsw-alias-border-l1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.wb-panel{position:absolute;top:40px;right:8px;z-index:5;width:260px;box-sizing:border-box;padding:10px 12px;border-radius:10px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);box-shadow:0 8px 24px rgba(0,0,0,.28);display:flex;flex-direction:column;gap:8px}
+.wb-status{flex:0 0 auto;padding:4px 8px;font-size:10px;color:var(--dsw-alias-label-tertiary);border-top:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wb-panel{position:absolute;top:40px;right:8px;z-index:5;width:288px;max-height:calc(100% - 56px);overflow:auto;box-sizing:border-box;padding:12px 14px;border-radius:12px;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l2);box-shadow:0 10px 30px rgba(0,0,0,.35);display:flex;flex-direction:column;gap:10px}
 .wb-row{display:flex;align-items:center;gap:8px;justify-content:space-between}
-.wb-label{flex:0 0 auto;font-size:11px;color:var(--dsw-alias-label-secondary)}
+.wb-label{flex:0 0 auto;min-width:56px;font-size:11px;color:var(--dsw-alias-label-secondary)}
 .wb-field{flex:1;min-width:0;height:24px;box-sizing:border-box;padding:0 7px;font:inherit;font-size:11px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l2);border-radius:6px;outline:none}
 .wb-field:focus{border-color:var(--dsw-alias-brand-primary)}
+.wb-range{accent-color:var(--dsw-alias-brand-primary)}
+.wb-val{font-variant-numeric:tabular-nums}
 .wb-range{flex:1;min-width:0;margin:0}
 .wb-val{flex:0 0 auto;width:42px;text-align:right;font-size:11px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary)}
 .wb-note{flex:1;min-width:0;font-size:11px;line-height:1.5;color:var(--dsw-alias-label-secondary);word-break:break-word}
+.wb-foot{display:flex;align-items:center;gap:6px;padding-top:10px;border-top:1px solid var(--dsw-alias-border-l1)}
+.wb-foot .wb-note{flex:1;min-width:0}
+.wb-field[type=number]{min-width:64px}
 `;
 
 		function styleOnce() {
@@ -113,6 +121,7 @@ window.__ModuleLoader__.load({
 			const [saving, setSaving] = react.useState(false);
 			const [savedNote, setSavedNote] = react.useState("");
 			const [settingsReady, setSettingsReady] = react.useState(false);
+			const [restarting, setRestarting] = react.useState(false);
 
 			const rootRef = react.useRef(null);
 			const wsRef = react.useRef(null);
@@ -480,20 +489,23 @@ window.__ModuleLoader__.load({
 				send({ op: "nav", url: target });
 			};
 
-			const saveSettings = () => {
+			const probe = react.useCallback(() => {
+				fetch("/dsh-browser/status", { credentials: "same-origin" })
+					.then((res) => res.json())
+					.then((data) => {
+						if (data.ok !== true) { setProbeNote("状态查询失败"); return; }
+						const st = data.stats ?? {};
+						setProbeNote(data.reachable === true
+							? `可达 · ${data.browser ?? ""}${data.protocol ? ` · 协议 ${data.protocol}` : ""}`
+								+ (typeof st.dropped === "number" ? ` · 丢帧 ${st.dropped}` : "")
+							: (data.error ?? "不可达"));
+					})
+					.catch(() => setProbeNote("状态查询失败"));
+			}, []);
+
+			const postSettings = (body) => {
 				setSaving(true);
 				setSavedNote("");
-				const body = {
-					cdpUrl: draft.cdpUrl,
-					quality: Math.round(clamp(draft.quality, 1, 100, 70)),
-					width: Math.round(clamp(draft.width, 320, 3840, 1280)),
-					height: Math.round(clamp(draft.height, 200, 2160, 800)),
-					zoom: Math.round(clamp(draft.zoom, MIN_ZOOM, MAX_ZOOM, 1) * 100) / 100,
-					hiDpi: draft.hiDpi === true,
-					concurrency: Math.round(clamp(draft.concurrency ?? 16, 1, 255, 16)),
-					fps: Math.round(clamp(draft.fps ?? 0, 0, 120, 0)),
-					autoLaunch: draft.autoLaunch !== false,
-				};
 				fetch(SETTINGS_PATH, {
 					method: "POST",
 					credentials: "same-origin",
@@ -508,11 +520,8 @@ window.__ModuleLoader__.load({
 						setSettings(result.settings);
 						setDraft(result.settings);
 						setSavedNote("已保存");
-						// Apply the live bits right away: quality restarts the screencast,
-						// zoom re-renders the page; the CDP URL takes effect on reconnect.
 						send({ op: "quality", quality: result.settings.quality });
 						applyZoom(result.settings.zoom);
-						// Supersampling is applied on the next size sync; nudge it now.
 						hiDpiRef.current = result.settings.hiDpi === true;
 						setHiDpi(result.settings.hiDpi === true);
 						send({ op: "concurrency", concurrency: result.settings.concurrency });
@@ -522,19 +531,41 @@ window.__ModuleLoader__.load({
 					.catch(() => { setSaving(false); setSavedNote("保存失败"); });
 			};
 
-			const probe = react.useCallback(() => {
-				fetch("/dsh-browser/status", { credentials: "same-origin" })
-					.then((res) => res.json())
-					.then((data) => {
-						if (data.ok !== true) { setProbeNote("状态查询失败"); return; }
-						const st = data.stats ?? {};
-						setProbeNote(data.reachable === true
-							? `可达 · ${data.browser ?? ""}${data.protocol ? ` · 协议 ${data.protocol}` : ""}`
-								+ (typeof st.dropped === "number" ? ` · 丢帧 ${st.dropped}` : "")
-							: (data.error ?? "不可达"));
+			const saveSettings = () => {
+				postSettings({
+					cdpUrl: draft.cdpUrl,
+					quality: Math.round(clamp(draft.quality, 1, 100, 30)),
+					width: Math.round(clamp(draft.width, 320, 3840, 1920)),
+					height: Math.round(clamp(draft.height, 200, 2160, 1080)),
+					zoom: Math.round(clamp(draft.zoom, MIN_ZOOM, MAX_ZOOM, 1) * 100) / 100,
+					hiDpi: draft.hiDpi === true,
+					concurrency: Math.round(clamp(draft.concurrency ?? 1, 1, 255, 1)),
+					fps: Math.round(clamp(draft.fps ?? 0, 0, 120, 0)),
+				});
+			};
+
+			const resetSettings = () => {
+				const next = { ...DEFAULT_SETTINGS };
+				setDraft(next);
+				postSettings(next);
+			};
+
+			const restartBrowser = () => {
+				setRestarting(true);
+				fetch("/dsh-browser/restart", { method: "POST", credentials: "same-origin" })
+					.then((response) => (response.ok ? response.json() : null))
+					.then((result) => {
+						setRestarting(false);
+						if (result === null || result.ok !== true) { setSavedNote(`重启失败：${result && result.error ? result.error : "未知错误"}`); return; }
+						setSavedNote("已重启 · 缓存已清");
+						try { wsRef.current?.close(); } catch (e) {}
+						wsRef.current = null;
+						setTimeout(() => { connectRef.current?.(); }, 300);
 					})
-					.catch(() => setProbeNote("状态查询失败"));
-			}, []);
+					.catch(() => { setRestarting(false); setSavedNote("重启失败"); });
+			};
+
+
 
 			const openPanel = () => {
 				setDraft({ ...settings, zoom });
@@ -627,11 +658,11 @@ window.__ModuleLoader__.load({
 							min: 1,
 							max: 255,
 							step: 1,
-							value: draft.concurrency ?? 16,
-							title: "越大帧率越高，但会占满链路；实测 16 最优",
+							value: draft.concurrency ?? 1,
+							title: "越大帧率越高，但会占满链路；默认 1（按需调高）",
 							onChange: (event) => setDraft((previous) => ({ ...previous, concurrency: Number(event.target.value) })),
 						}),
-						h("span", { className: "wb-val" }, String(draft.concurrency ?? 16))),
+						h("span", { className: "wb-val" }, String(draft.concurrency ?? 1))),
 					h("div", { className: "wb-row" },
 						h("span", { className: "wb-label" }, "帧率上限"),
 						h("input", {
@@ -645,14 +676,6 @@ window.__ModuleLoader__.load({
 							onChange: (event) => setDraft((previous) => ({ ...previous, fps: Number(event.target.value) })),
 						}),
 						h("span", { className: "wb-val" }, draft.fps > 0 ? `${draft.fps}fps` : "不限")),
-					h("div", { className: "wb-row" },
-						h("span", { className: "wb-label" }, "自动启动无头"),
-						h("button", {
-							type: "button",
-							className: "wb-btn",
-							title: "CDP 地址是 127.0.0.1 且没在跑时，自动启动插件自带的 chrome-headless-shell",
-							onClick: () => setDraft((previous) => ({ ...previous, autoLaunch: previous.autoLaunch === false })),
-						}, draft.autoLaunch !== false ? "开" : "关")),
 					h("div", { className: "wb-row" },
 						h("span", { className: "wb-label" }, "高分屏清晰"),
 						h("button", {
@@ -692,9 +715,11 @@ window.__ModuleLoader__.load({
 							value: draft.height,
 							onChange: (event) => setDraft((previous) => ({ ...previous, height: Number(event.target.value) })),
 						})),
-					h("div", { className: "wb-row" },
-						h("span", { className: "wb-label" }, savedNote),
-						h("button", { className: "wb-btn", type: "button", disabled: saving, onClick: saveSettings }, saving ? "保存中…" : "保存"))) : null,
+					h("div", { className: "wb-foot" },
+						h("span", { className: "wb-note" }, savedNote),
+						h("button", { className: "wb-btn", type: "button", disabled: saving, onClick: resetSettings, title: "恢复默认设置并保存" }, "重置"),
+						h("button", { className: "wb-btn", type: "button", disabled: restarting, onClick: restartBrowser, title: "重启无头浏览器并清理磁盘缓存（保留登录态）" }, restarting ? "重启中…" : "重启浏览器"),
+						h("button", { className: "wb-btn wb-btn-main", type: "button", disabled: saving, onClick: saveSettings }, saving ? "保存中…" : "保存"))) : null,
 				h("div", { className: "wb-status" },
 					`${status}${title ? ` · ${title}` : ""}${url ? ` · ${url}` : ""} · ${stats.fps}fps ${stats.frameKb}KB ${stats.rttMs}ms`));
 		}
