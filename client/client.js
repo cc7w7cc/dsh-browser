@@ -21,7 +21,7 @@ window.__ModuleLoader__.load({
 		const STATUS_PATH = "/dsh-browser/status";
 
 		/** Same defaults as the host: settings.json wins once it is fetched. */
-		const DEFAULT_SETTINGS = { cdpUrl: "http://127.0.0.1:9222", quality: 30, width: 1920, height: 1080, zoom: 1, hiDpi: false, concurrency: 1, fps: 0, audioOutput: "virtual" };
+		const DEFAULT_SETTINGS = { cdpUrl: "http://127.0.0.1:9222", quality: 30, width: 1920, height: 1080, zoom: 1, hiDpi: false, concurrency: 1, fps: 0, audioOutput: "panel", audioQuality: "high" };
 
 		const MIN_ZOOM = 0.5;
 		const MAX_ZOOM = 2;
@@ -147,6 +147,8 @@ select.wb-field:hover{border-color:var(--dsw-alias-border-l1)}
 			const audioRef = react.useRef({ ctx: null, node: null, pending: [], starting: false });
 			// 二进制帧可能被拆成奇数长度，留一个字节到下一帧，保证 s16le 采样对齐。
 			const audioCarryRef = react.useRef(new Uint8Array(0));
+			// PCM 声道数（Host 通过 {op:'audio-format'} 告知：高质量=2，低质量=1）。
+			const audioChannelsRef = react.useRef(2);
 			const [clearing, setClearing] = react.useState(false);
 			// 状态灯：运行=绿；卡顿/资源紧张、崩溃/未启动=红。
 			const [errorState, setErrorState] = react.useState(false);
@@ -172,6 +174,8 @@ select.wb-field:hover{border-color:var(--dsw-alias-border-l1)}
 			const [hiDpi, setHiDpi] = react.useState(false);
 			const moveRef = react.useRef({ at: 0, pending: null, timer: null });
 			const drawRef = react.useRef({ busy: false, latest: null });
+			// 已画过的最大帧序号：迟到的旧帧直接丢，避免画面闪回上一帧。
+			const frameSeqRef = react.useRef(0);
 			const statsRef = react.useRef({ frames: [], sent: 0, rtt: [] });
 			const sampleStats = () => {
 				const now = Date.now();
@@ -248,6 +252,14 @@ class DshPcmPlayer extends AudioWorkletProcessor {
     this.queue = [];
     this.cur = null;
     this.pos = 0;
+    this.channels = 2;
+    this.port.onmessage = ((orig) => (event) => {
+      if (event.data !== null && typeof event.data === 'object' && event.data.type === 'channels') {
+        this.channels = event.data.channels === 1 ? 1 : 2;
+        return;
+      }
+      orig(event);
+    })(this.port.onmessage);
     this.port.onmessage = (event) => {
       const data = event.data;
       if (!(data instanceof Float32Array)) return;
@@ -268,9 +280,14 @@ class DshPcmPlayer extends AudioWorkletProcessor {
       }
       if (this.cur === null) { left[i] = 0; right[i] = 0; }
       else {
-        const l = this.cur[this.pos] ?? 0;
-        const r = this.cur[this.pos + 1] ?? l;
-        left[i] = l; right[i] = r; this.pos += 2;
+        if (this.channels === 1) {
+          const m = this.cur[this.pos] ?? 0;
+          left[i] = m; right[i] = m; this.pos += 1;
+        } else {
+          const l = this.cur[this.pos] ?? 0;
+          const r = this.cur[this.pos + 1] ?? l;
+          left[i] = l; right[i] = r; this.pos += 2;
+        }
       }
     }
     return true;
@@ -283,6 +300,7 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 						audio.starting = false;
 						const node = new AudioWorkletNode(ctx, "dsh-pcm-player", { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
 						node.connect(ctx.destination);
+						node.port.postMessage({ type: "channels", channels: audioChannelsRef.current });
 						audio.node = node;
 						for (const item of audio.pending.splice(0)) node.port.postMessage(item, [item.buffer]);
 						if (ctx.state === "suspended") ctx.resume?.().catch(() => {});
@@ -388,6 +406,7 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 				ws.binaryType = "arraybuffer";
 				ws.onopen = () => {
 					setConnected(true);
+					frameSeqRef.current = 0;
 					const canvas = canvasRef.current;
 					const rect = canvas === null ? null : canvas.getBoundingClientRect();
 					ws.send(JSON.stringify({ op: "audio", enabled: !document.hidden }));
@@ -418,6 +437,12 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 						return;
 					}
 					if (message.op === "error") { setErrorState(true); setStatus(`错误：${message.message}`); return; }
+					if (message.op === "audio-format") {
+						audioChannelsRef.current = message.channels === 1 ? 1 : 2;
+						const node = audioRef.current.node;
+						if (node !== null) node.port.postMessage({ type: "channels", channels: audioChannelsRef.current });
+						return;
+					}
 					if (message.op === "pong") {
 						const sent = message.t;
 						if (typeof sent === "number") {
@@ -428,6 +453,11 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 						return;
 					}
 					if (message.op === "frame" && typeof message.jpeg === "string") {
+						// Host 串行发帧并带序号；乱序/迟到的旧帧跳过（否则会闪回上一帧）。
+						if (typeof message.seq === "number") {
+							if (message.seq <= frameSeqRef.current) return;
+							frameSeqRef.current = message.seq;
+						}
 						if (message.viewport !== undefined && message.viewport !== null) {
 							viewportRef.current = { width: Number(message.viewport.width) || 1280, height: Number(message.viewport.height) || 800 };
 						}
@@ -704,9 +734,8 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 						setLagging(dropped > prev || avgRtt > 150);
 						const sampled = sampleStats();
 						setProbeNote(data.reachable === true
-							? `${data.browser ?? "运行中"} · ${sampled.fps}fps · 带宽 ${sampled.bandwidthKb}KB/s · 延迟 ${sampled.rttMs}ms`
-								+ (typeof st.dropped === "number" && st.dropped > 0 ? ` · 丢帧 ${st.dropped}` : "")
-							: (closedForLocal ? "已关闭（到 ⚙ 里点「打开」启动）" : (data.error ?? "不可达")));
+							? `${sampled.fps}fps · ${sampled.bandwidthKb}KB/s · ${sampled.rttMs}ms`
+							: (closedForLocal ? "已关闭" : "不可达"));
 					})
 					.catch(() => setProbeNote("状态查询失败"));
 			}, [settings.cdpUrl]);
@@ -735,7 +764,7 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 						const cdpChanged = result.settings.cdpUrl !== settings.cdpUrl;
 						setSettings(result.settings);
 						setDraft(result.settings);
-						setSavedNote(result.restarting === true ? "已保存 · 正在重启浏览器使声卡生效" : (result.settings.audioOutput === "none" ? "已保存 · 声音已关闭" : "已保存"));
+						setSavedNote(result.restarting === true ? "已保存 · 正在重启浏览器" : "已保存");
 						// 换了 CDP 地址：旧 WS 连的是旧地址，立刻断开重连到新地址。
 						if (cdpChanged) {
 							closedByUserRef.current = false;
@@ -749,8 +778,6 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 						applyZoom(result.settings.zoom);
 						hiDpiRef.current = result.settings.hiDpi === true;
 						setHiDpi(result.settings.hiDpi === true);
-						send({ op: "concurrency", concurrency: result.settings.concurrency });
-						send({ op: "fps", fps: result.settings.fps });
 						window.dispatchEvent(new Event("resize"));
 					})
 					.catch(() => { setSaving(false); setSavedNote("保存失败"); });
@@ -766,7 +793,8 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 					hiDpi: draft.hiDpi === true,
 					concurrency: Math.round(clamp(draft.concurrency ?? 1, 1, 255, 1)),
 					fps: Math.round(clamp(draft.fps ?? 0, 0, 120, 0)),
-					audioOutput: typeof draft.audioOutput === "string" && draft.audioOutput.length > 0 ? draft.audioOutput : "virtual",
+					audioOutput: typeof draft.audioOutput === "string" && draft.audioOutput.length > 0 ? draft.audioOutput : "panel",
+					audioQuality: draft.audioQuality === "low" ? "low" : "high",
 				});
 			};
 
@@ -880,11 +908,11 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 
 			// 状态灯：运行中=绿；卡顿/资源紧张、崩溃/未启动=红。
 			const health = (() => {
-				if (lagging) return { level: "bad", label: "卡顿 · 资源紧张" };
+				if (lagging) return { level: "bad", label: "卡顿" };
 				if (connected && ready && !errorState) return { level: "ok", label: "运行中" };
 				if (connected && !ready) return { level: "bad", label: errorState ? "连接失败" : "连接中…" };
 				if (closedState) return { level: "bad", label: "已关闭" };
-				return { level: "bad", label: everReadyRef.current ? "崩溃 / 已断开" : "未启动" };
+				return { level: "bad", label: everReadyRef.current ? "已断开" : "未启动" };
 			})();
 
 			return h("div", {
@@ -962,23 +990,32 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 							h("button", { className: "wb-btn", type: "button", onClick: closeBrowser, title: "关闭本地无头浏览器（远程 CDP 只断开面板连接）" }, "关闭"),
 							h("button", { className: "wb-btn", type: "button", disabled: restarting, onClick: restartBrowser, title: "只重启无头浏览器（不清缓存）" }, restarting ? "重启中…" : "重启"))),
 					h("div", { className: "wb-row" },
-						h("span", { className: "wb-label" }, "声卡"),
+						h("span", { className: "wb-label" }, "声音"),
 						h("select", {
 							className: "wb-field",
-							value: typeof draft.audioOutput === "string" && draft.audioOutput.length > 0 ? draft.audioOutput : "virtual",
-							title: "无头浏览器的声音输出：虚拟声卡会传到面板；服务端声卡只在服务器本机出声；没有声卡就静音，不影响其它功能",
+							value: typeof draft.audioOutput === "string" && draft.audioOutput.length > 0 ? draft.audioOutput : "panel",
+							title: "本机无头浏览器的声音去向：传到面板 / 本机声卡 / 关闭。远程 CDP 的浏览器声音不经过这里",
 							onChange: (event) => setDraft((previous) => ({ ...previous, audioOutput: event.target.value })),
 						},
-							h("option", { value: "virtual" }, "虚拟声卡（传到面板）"),
-							...audioDevices.map((device) => h("option", { key: device.id, value: device.id }, `${device.label}（服务端出声）`)),
-							h("option", { value: "none" }, "关闭声音"))),
-					audioDevices.length === 0 ? h("div", { className: "wb-note" }, "未扫描到服务端声卡：可用虚拟声卡传到面板，或关闭声音（不影响其它功能）") : null,
+							h("option", { value: "panel" }, "传到面板"),
+							...audioDevices.map((device) => h("option", { key: device.id, value: `server:${device.id}` }, `${device.label}（本机出声）`)),
+							h("option", { value: "none" }, "关闭"))),
+					h("div", { className: "wb-row" },
+						h("span", { className: "wb-label" }, "音质"),
+						h("select", {
+							className: "wb-field",
+							value: draft.audioQuality === "low" ? "low" : "high",
+							title: "高=48kHz 立体声（192KB/s）；低=48kHz 单声道（96KB/s，省一半带宽）",
+							onChange: (event) => setDraft((previous) => ({ ...previous, audioQuality: event.target.value })),
+						},
+							h("option", { value: "high" }, "高（立体声）"),
+							h("option", { value: "low" }, "低（单声道）"))),
 					h("div", { className: "wb-row" },
 						h("span", { className: "wb-label" }, "缓存"),
 						h("span", { className: "wb-actions" },
 							h("button", { className: "wb-btn", type: "button", disabled: clearing, onClick: clearCache, title: "清理磁盘缓存（Cache/Code Cache/GPU Cache 等），不动 cookie 和登录态" }, clearing ? "清理中…" : "清理缓存"))),
 					h("div", { className: "wb-row" },
-						h("span", { className: "wb-label" }, "JPEG 质量"),
+						h("span", { className: "wb-label" }, "画质"),
 						h("input", {
 							className: "wb-range",
 							type: "range",
@@ -986,35 +1023,10 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 							max: 100,
 							step: 1,
 							value: draft.quality,
+							title: "JPEG 压缩程度：数值越高越清晰、帧越大；越低压得越狠、越省带宽但更糊",
 							onChange: (event) => setDraft((previous) => ({ ...previous, quality: Number(event.target.value) })),
 						}),
 						h("span", { className: "wb-val" }, String(draft.quality))),
-					h("div", { className: "wb-row" },
-						h("span", { className: "wb-label" }, "抓帧并发"),
-						h("input", {
-							className: "wb-range",
-							type: "range",
-							min: 1,
-							max: 255,
-							step: 1,
-							value: draft.concurrency ?? 1,
-							title: "越大帧率越高，但会占满链路；默认 1（按需调高）",
-							onChange: (event) => setDraft((previous) => ({ ...previous, concurrency: Number(event.target.value) })),
-						}),
-						h("span", { className: "wb-val" }, String(draft.concurrency ?? 1))),
-					h("div", { className: "wb-row" },
-						h("span", { className: "wb-label" }, "帧率上限"),
-						h("input", {
-							className: "wb-range",
-							type: "range",
-							min: 0,
-							max: 120,
-							step: 1,
-							value: draft.fps ?? 0,
-							title: "0 = 不限；>0 时丢帧到该速率",
-							onChange: (event) => setDraft((previous) => ({ ...previous, fps: Number(event.target.value) })),
-						}),
-						h("span", { className: "wb-val" }, draft.fps > 0 ? `${draft.fps}fps` : "不限")),
 					h("div", { className: "wb-row" },
 						h("span", { className: "wb-label" }, "高分屏清晰"),
 						h("button", {
@@ -1058,11 +1070,11 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 						h("span", { className: "wb-note" }, savedNote),
 						h("button", { className: "wb-btn", type: "button", disabled: saving, onClick: resetSettings, title: "恢复默认设置并保存" }, "重置"),
 						h("button", { className: "wb-btn wb-btn-main", type: "button", disabled: saving, onClick: saveSettings }, saving ? "保存中…" : "保存"))) : null,
-				h("div", { className: "wb-status" },
-					h("span", { className: "wb-dot" + (health.level === "ok" ? " is-ok" : " is-bad"), title: health.label }),
+				h("div", { className: "wb-status", title: `${status}${url ? ` · ${url}` : ""}` },
+					h("span", { className: "wb-dot" + (health.level === "ok" ? " is-ok" : " is-bad") }),
 					h("span", { className: "wb-health" }, health.label),
 					h("span", { className: "wb-status-text" },
-						`${status}${title ? ` · ${title}` : ""}${url ? ` · ${url}` : ""} · ${stats.fps}fps ${stats.frameKb}KB ${stats.rttMs}ms`)));
+						`${stats.fps}fps · ${stats.frameKb}KB · ${stats.rttMs}ms`)));
 		}
 
 		function apply(ctx) {
