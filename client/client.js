@@ -21,7 +21,7 @@ window.__ModuleLoader__.load({
 		const STATUS_PATH = "/dsh-browser/status";
 
 		/** Same defaults as the host: settings.json wins once it is fetched. */
-		const DEFAULT_SETTINGS = { cdpUrl: "http://127.0.0.1:9222", quality: 80, width: 1920, height: 1080, zoom: 1, hiDpi: false, concurrency: 1, fps: 0, audioOutput: "panel", audioQuality: "high", codec: "webp" };
+		const DEFAULT_SETTINGS = { cdpUrl: "http://127.0.0.1:9222", quality: 80, width: 1920, height: 1080, zoom: 1, hiDpi: false, concurrency: 1, fps: 0, audioOutput: "panel", audioQuality: "high", codec: "webp", bitrate: 0, decode: "auto" };
 
 		const MIN_ZOOM = 0.5;
 		const MAX_ZOOM = 2;
@@ -176,6 +176,9 @@ select.wb-field:hover{border-color:var(--dsw-alias-border-l1)}
 			const drawRef = react.useRef({ busy: false, latest: null });
 			// 已画过的最大帧序号：迟到的旧帧直接丢，避免画面闪回上一帧。
 			const frameSeqRef = react.useRef(0);
+			// 解码方式：auto = 有 WebCodecs 就优先（离屏、可走平台解码器），否则 createImageBitmap。
+			const decodeRef = react.useRef("auto");
+			const webCodecsRef = react.useRef(typeof window.ImageDecoder === "function");
 			const statsRef = react.useRef({ frames: [], sent: 0, rtt: [] });
 			const sampleStats = () => {
 				const now = Date.now();
@@ -219,6 +222,7 @@ select.wb-field:hover{border-color:var(--dsw-alias-border-l1)}
 						setDraft(next);
 						if (typeof next.zoom === "number") { setZoom(next.zoom); zoomRef.current = next.zoom; }
 						if (typeof next.hiDpi === "boolean") { hiDpiRef.current = next.hiDpi; setHiDpi(next.hiDpi); }
+						decodeRef.current = next.decode === "bitmap" ? "bitmap" : "auto";
 					})
 					.catch(() => {})
 					.finally(() => { if (!cancelled) setSettingsReady(true); });
@@ -376,7 +380,21 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 					if (ctx !== null) ctx.drawImage(buffer, 0, 0);
 					frameRef.current = { width, height };
 				};
-				const blob = new Blob([Uint8Array.from(atob(jpeg), (ch) => ch.charCodeAt(0))], { type });
+				const bytes = Uint8Array.from(atob(jpeg), (ch) => ch.charCodeAt(0));
+				const mode = decodeRef.current;
+				// WebCodecs：ImageDecoder 在渲染线程之外解码，能力探测可用时才走。
+				if (mode !== "bitmap" && webCodecsRef.current && typeof ImageDecoder === "function") {
+					const decoder = new ImageDecoder({ data: bytes, type });
+					decoder.decode().then(({ image }) => {
+						blit(image, image.displayWidth ?? image.codedWidth, image.displayHeight ?? image.codedHeight);
+						image.close?.();
+						decoder.close?.();
+					}).then(finish, () => { try { decoder.close?.(); } catch (e) {} followBitmap(); });
+					return;
+				}
+				followBitmap();
+				function followBitmap() {
+				const blob = new Blob([bytes], { type });
 				if (typeof createImageBitmap === "function") {
 					createImageBitmap(blob).then((bitmap) => {
 						blit(bitmap, bitmap.width, bitmap.height);
@@ -391,6 +409,7 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 				};
 				image.onerror = finish;
 				image.src = `data:${type};base64,${jpeg}`;
+				}
 			}, []);
 			const paintRef = react.useRef(paint);
 			paintRef.current = paint;
@@ -776,6 +795,7 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 							return;
 						}
 						send({ op: "codec", codec: result.settings.codec || "webp" });
+						decodeRef.current = result.settings.decode === "bitmap" ? "bitmap" : "auto";
 						send({ op: "quality", quality: result.settings.quality });
 						applyZoom(result.settings.zoom);
 						hiDpiRef.current = result.settings.hiDpi === true;
@@ -790,6 +810,8 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 					cdpUrl: draft.cdpUrl,
 					quality: Math.round(clamp(draft.quality, 1, 100, 80)),
 					codec: draft.codec === "jpeg" || draft.codec === "png" ? draft.codec : "webp",
+					bitrate: Math.round(clamp(draft.bitrate ?? 0, 0, 20000, 0)),
+					decode: draft.decode === "bitmap" ? "bitmap" : "auto",
 					width: Math.round(clamp(draft.width, 320, 3840, 1920)),
 					height: Math.round(clamp(draft.height, 200, 2160, 1080)),
 					zoom: Math.round(clamp(draft.zoom, MIN_ZOOM, MAX_ZOOM, 1) * 100) / 100,
@@ -1032,6 +1054,19 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 						}),
 						h("span", { className: "wb-val" }, draft.codec === "png" ? "无损" : String(draft.quality))),
 					h("div", { className: "wb-row" },
+						h("span", { className: "wb-label" }, "码率上限"),
+						h("input", {
+							className: "wb-range",
+							type: "range",
+							min: 0,
+							max: 5000,
+							step: 50,
+							value: draft.bitrate ?? 0,
+							title: "0 = 不限（画质固定）；>0 时按实测带宽自动调画质去贴近这个目标（KB/s）",
+							onChange: (event) => setDraft((previous) => ({ ...previous, bitrate: Number(event.target.value) })),
+						}),
+						h("span", { className: "wb-val" }, draft.bitrate > 0 ? `${draft.bitrate}KB/s` : "不限")),
+					h("div", { className: "wb-row" },
 						h("span", { className: "wb-label" }, "格式"),
 						h("select", {
 							className: "wb-field",
@@ -1046,6 +1081,20 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 							h("option", { value: "webp" }, "WebP（推荐）"),
 							h("option", { value: "jpeg" }, "JPEG"),
 							h("option", { value: "png" }, "PNG 无损"))),
+					h("div", { className: "wb-row" },
+						h("span", { className: "wb-label" }, "解码"),
+						h("select", {
+							className: "wb-field",
+							value: draft.decode === "bitmap" ? "bitmap" : "auto",
+							title: webCodecsRef.current ? "自动 = 优先 WebCodecs（离屏解码，可走平台解码器）；兼容 = createImageBitmap" : "当前浏览器没有 WebCodecs，只能用 createImageBitmap",
+							onChange: (event) => {
+								const next = event.target.value;
+								decodeRef.current = next === "bitmap" ? "bitmap" : "auto";
+								setDraft((previous) => ({ ...previous, decode: next }));
+							},
+						},
+							h("option", { value: "auto" }, webCodecsRef.current ? "自动（硬解优先）" : "自动（无 WebCodecs）"),
+							h("option", { value: "bitmap" }, "兼容（createImageBitmap）"))),
 					h("div", { className: "wb-row" },
 						h("span", { className: "wb-label" }, "高分屏清晰"),
 						h("button", {
