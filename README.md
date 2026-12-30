@@ -66,8 +66,18 @@ node tools/fetch-headless.mjs
 
 插件给 agent 注册了两个工具，直接在对话里说就行：
 
-- 「**打开 example.com**」→ 调 `browser_navigate`，右侧栏里的浏览器会跳到那个网址；
-- 「**看看现在这个页面**」/「**后退**」「**刷新**」→ 调 `browser_page`。
+| 你说 | 我调用的工具 |
+|---|---|
+| 「打开 example.com」 | `browser_navigate`（等于帮你填地址栏并回车） |
+| 「后退 / 刷新 / 现在什么页面」 | `browser_page` |
+| 「点那个搜索框 / 点第 3 个视频」 | `browser_click`（CSS 选择器或坐标） |
+| 「在页面里搜 XXX」 | `browser_type`（点页面里的输入框 + 输入 + 回车） |
+| 「页面上写了什么」 | `browser_read`（读可见文本/某个元素） |
+| 「截个图我看看」 | `browser_screenshot` → 存 PNG，再 `read_image` 看 |
+
+注意区分两个「输入栏」：
+- **面板顶部的地址栏** → 由 `browser_navigate` 驱动；
+- **网页里的搜索框**（如抖音/必应自己的输入框）→ 由 `browser_type` 点进去再输入。
 
 面板开着时复用同一个会话，你能立刻看到画面变化；面板没开时会临时驱动无头浏览器。
 
