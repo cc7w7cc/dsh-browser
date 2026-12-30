@@ -1,0 +1,75 @@
+# 开发说明
+
+## 结构
+
+```
+lib/index.js        Host：CDP 连接、内置无头浏览器管理、帧抓取/去重/背压、设置与状态
+client/client.js    Client：右侧栏「网页浏览器」面板（canvas + 地址栏 + 设置）
+headless/           自带的 chrome-headless-shell（不入 git，约 280MB；tools/fetch-headless.mjs 可重新下载）
+tools/fetch-headless.mjs  从 npm 镜像下载 chrome-headless-shell 到 headless/
+```
+
+## 架构
+
+```
+面板 <canvas + 输入>  ──WS /dsh-browser/cdp──  Host
+                                                │ CDP WebSocket（flatten sessionId）
+                                                ▼
+                              chrome-headless-shell（127.0.0.1:9222，或远程 CDP）
+```
+
+- 默认 `cdpUrl = http://127.0.0.1:9222`；`autoLaunch=true` 且地址是本地回环、CDP 没响应时，
+  Host 启动内置无头浏览器（`--remote-debugging-address=127.0.0.1`，只监听本机）。
+- 离开面板 60 秒且无连接时自动停掉无头浏览器；插件卸载时也会 kill。
+- 远程 CDP 地址（非 127.0.0.1/localhost）不会启动本地浏览器，只做连接器。
+
+## Host 路由
+
+| 路由 | 方法 | 鉴权 | 说明 |
+|---|---|---|---|
+| `WS /dsh-browser/cdp` | upgrade | required | 面板 ↔ Host 的 JSON 帧通道 |
+| `GET /dsh-browser/status` | GET | required | `cdpUrl / quality / zoom / hiDpi / concurrency / fps / autoLaunch / reachable / running / browser / stats` |
+| `/dsh-browser/settings` | GET/POST | required | 读写 `~/.dsh/browser.json` |
+
+设置项（`~/.dsh/browser.json`）：
+
+| 字段 | 范围 | 默认 | 说明 |
+|---|---|---|---|
+| `cdpUrl` | URL | `http://127.0.0.1:9222` | 本地或远程 CDP 地址 |
+| `quality` | 1–100 | 70 | JPEG 画质 |
+| `concurrency` | 1–255 | 16 | 截图回退时的并发抓帧数（连续丢帧时自动减半） |
+| `fps` | 0–120 | 0 | 帧率上限；0 = 不限；screencast 用 `everyNthFrame = round(60/fps)`，超出速率的帧直接丢 |
+| `hiDpi` | bool | false | 按 devicePixelRatio 超采样（帧体积约 ×4） |
+| `autoLaunch` | bool | true | 本地 CDP 没响应时自动启动内置无头 |
+| `width` / `height` | 320–3840 / 200–2160 | 1280 / 800 | 默认视口 |
+| `zoom` | 0.5–2 | 1 | 页面缩放（根元素 CSS zoom，跨导航保持） |
+
+## 帧获取
+
+- 优先 `Page.startScreencast`（只在画面变化时推帧；后台 tab 不出帧）。
+- 400ms 没新帧时回退到 `Page.captureScreenshot`（`clip.scale = 0.7` 降体积，并发可调）。
+- 帧去重（`长度:前 64 字节`指纹），内容没变不发。
+- 背压：`bufferedAmount > 256KB` 丢帧并把并发自动减半。
+- `Page.bringToFront` 保证新 target 不是后台页（否则 screencast 0 帧）。
+
+## 内置无头浏览器
+
+查找顺序：`DSH_BROWSER_PATH` / `CHROME_PATH` → `<plugin>/headless/chrome-headless-shell-linux64/chrome-headless-shell`
+→ `<plugin>/headless/chrome-linux64/chrome` → 系统 chromium / google-chrome → `~/.cache/ms-playwright/chromium_headless_shell-*/`。
+
+启动参数（headless-shell 不加 `--headless=new`）：
+
+```
+--no-sandbox --disable-dev-shm-usage --disable-gpu
+--remote-debugging-port=<cdpUrl 的端口> --remote-debugging-address=127.0.0.1
+--user-data-dir=~/.dsh/browser-profile --window-size=1280,800
+--no-first-run --no-default-browser-check
+--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows
+```
+
+`~/.dsh/browser-profile` 里存的是登录 cookie 等会话数据，删它等于退出所有登录。
+
+## 移植提示
+
+`chrome-headless-shell` 二进制是 Linux x64；其他平台用系统 Chrome/Chromium，或运行
+`node tools/fetch-headless.mjs` 拉对应平台的包（脚本目前只处理 linux64 的 zip 名）。

@@ -1,14 +1,24 @@
 {
-  "name": "dsh-browser-tab",
+  "name": "dsh-browser",
   "version": "0.1.0",
   "type": "module",
-  "description": "DeepSeek Harness 插件：右侧栏内嵌实时浏览器（headless Chrome + CDP 画面回传，可刷视频/看 GitHub，带会话）",
+  "description": "DeepSeek Harness 插件：右侧栏内嵌浏览器。自带 chrome-headless-shell，默认在本地启动并通过 CDP 回传画面；也可连远程 CDP。支持调帧率、画质、并发、缩放",
   "main": "lib/index.js",
   "license": "MIT",
-  "dependencies": { "ws": "^8.18.0" },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
-    "client": { "platform": "web", "immediately": true, "inject": ["@deepseek-ai/dsh-client-locale"] }
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
   },
   "exports": {
     ".": "./lib/index.js",
@@ -16,5 +26,12 @@
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
-  "files": ["lib", "client", "cordis.patch.yml", "README.md"]
+  "files": [
+    "lib",
+    "client",
+    "cordis.patch.yml",
+    "README.md",
+    "DEVELOPMENT.md",
+    "LICENSE"
+  ]
 }

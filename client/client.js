@@ -1,27 +1,27 @@
-// dsh-browser-tab client half — a right-sidebar tab that shows a real browser.
+// dsh-browser client half — a right-sidebar tab that shows a real browser.
 //
 // The Host relays a Chrome DevTools Protocol session (see lib/index.js); this
 // panel draws the JPEG frames on a canvas and forwards the pointer/keyboard as
 // CDP input events. Nothing here talks to the remote browser directly, and the
 // page's cookies live in that browser, so the login session survives reloads.
 window.__ModuleLoader__.load({
-	id: "dsh-browser-tab",
+	id: "dsh-browser",
 	factory: (require) => {
 		var module = { exports: {} };
 		var exports = module.exports;
 		var react = require("react");
 		var h = react.createElement;
 
-		const name = "browser-tab-client";
+		const name = "browser-client";
 		const inject = ["slots", "sidebarRightTabs", "sidebarRight"];
 		const KIND = "web-browser";
-		const TAB_ID = "dsh-browser-tab/browser";
+		const TAB_ID = "dsh-browser/browser";
 		const WS_PATH = "/dsh-browser/cdp";
 		const SETTINGS_PATH = "/dsh-browser/settings";
 		const STATUS_PATH = "/dsh-browser/status";
 
 		/** Same defaults as the host: settings.json wins once it is fetched. */
-		const DEFAULT_SETTINGS = { cdpUrl: "http://127.0.0.1:9222", quality: 85, width: 1280, height: 800, zoom: 1 };
+		const DEFAULT_SETTINGS = { cdpUrl: "http://127.0.0.1:9222", quality: 70, width: 1280, height: 800, zoom: 1, hiDpi: false, concurrency: 16, fps: 0, autoLaunch: true };
 
 		const MIN_ZOOM = 0.5;
 		const MAX_ZOOM = 2;
@@ -38,9 +38,9 @@ window.__ModuleLoader__.load({
 .wb-url{flex:1;min-width:80px;height:28px;box-sizing:border-box;padding:0 9px;font:inherit;font-size:12px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:8px;outline:none}
 .wb-url:focus{border-color:var(--dsw-alias-brand-primary)}
 .wb-stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;background:#111;overflow:hidden;position:relative}
-.wb-canvas{width:100%;height:100%;object-fit:contain;background:#fff;cursor:default;display:block}
-.wb-hint{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:16px;font-size:12px;line-height:1.8;color:var(--dsw-alias-label-secondary)}
-.wb-hint code{background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:5px;padding:1px 5px;font-size:11px;word-break:break-all}
+.wb-canvas{width:100%;height:100%;object-fit:contain;background:#0b0b0c;cursor:default;display:block}
+.wb-hint{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:16px;font-size:12px;line-height:1.8;background:#0b0b0c;color:#e8e8ea}
+.wb-hint code{background:#1c1c20;border:1px solid rgba(255,255,255,.16);color:#e8e8ea;border-radius:5px;padding:1px 5px;font-size:11px;word-break:break-all}
 .wb-status{flex:0 0 auto;padding:3px 8px;font-size:10px;color:var(--dsw-alias-label-tertiary);border-top:1px solid var(--dsw-alias-border-l1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .wb-panel{position:absolute;top:40px;right:8px;z-index:5;width:260px;box-sizing:border-box;padding:10px 12px;border-radius:10px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);box-shadow:0 8px 24px rgba(0,0,0,.28);display:flex;flex-direction:column;gap:8px}
 .wb-row{display:flex;align-items:center;gap:8px;justify-content:space-between}
@@ -49,12 +49,13 @@ window.__ModuleLoader__.load({
 .wb-field:focus{border-color:var(--dsw-alias-brand-primary)}
 .wb-range{flex:1;min-width:0;margin:0}
 .wb-val{flex:0 0 auto;width:42px;text-align:right;font-size:11px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary)}
+.wb-note{flex:1;min-width:0;font-size:11px;line-height:1.5;color:var(--dsw-alias-label-secondary);word-break:break-word}
 `;
 
 		function styleOnce() {
-			if (document.getElementById("dsh-browser-tab-style") !== null) return;
+			if (document.getElementById("dsh-browser-style") !== null) return;
 			const el = document.createElement("style");
-			el.id = "dsh-browser-tab-style";
+			el.id = "dsh-browser-style";
 			el.textContent = CSS;
 			document.head.appendChild(el);
 		}
@@ -103,6 +104,9 @@ window.__ModuleLoader__.load({
 			const [ready, setReady] = react.useState(false);
 			const [settings, setSettings] = react.useState(() => ({ ...DEFAULT_SETTINGS }));
 			const [panelOpen, setPanelOpen] = react.useState(false);
+			// Result of the last /dsh-browser/status probe: tells "wrong address" apart
+			// from "browser not running", which reads identically in the bar.
+			const [probeNote, setProbeNote] = react.useState("");
 			const [draft, setDraft] = react.useState(() => ({ ...DEFAULT_SETTINGS }));
 			const [zoom, setZoom] = react.useState(1);
 			const [stats, setStats] = react.useState({ fps: 0, frameKb: 0, rttMs: 0 });
@@ -115,14 +119,19 @@ window.__ModuleLoader__.load({
 			const canvasRef = react.useRef(null);
 			const lastSent = react.useRef({ width: 0, height: 0 });
 			const frameRef = react.useRef({ width: 1280, height: 800 });
+			// The CDP input space: equal to the frame size for screencast frames, but
+			// larger when a screenshot fallback frame was downscaled.
+			const viewportRef = react.useRef({ width: 1280, height: 800 });
 			const zoomRef = react.useRef(1);
+			const hiDpiRef = react.useRef(false);
+			const [hiDpi, setHiDpi] = react.useState(false);
 			const moveRef = react.useRef({ at: 0, pending: null, timer: null });
 			const drawRef = react.useRef({ busy: false, latest: null });
 			const statsRef = react.useRef({ frames: [], sent: 0, rtt: [] });
 
 			react.useEffect(() => { styleOnce(); }, []);
 
-			// Settings live in ~/.dsh/browser-tab.json, so the panel is just a view
+			// Settings live in ~/.dsh/browser.json, so the panel is just a view
 			// of what the host already persisted.
 			react.useEffect(() => {
 				let cancelled = false;
@@ -134,6 +143,7 @@ window.__ModuleLoader__.load({
 						setSettings(next);
 						setDraft(next);
 						if (typeof next.zoom === "number") { setZoom(next.zoom); zoomRef.current = next.zoom; }
+						if (typeof next.hiDpi === "boolean") { hiDpiRef.current = next.hiDpi; setHiDpi(next.hiDpi); }
 					})
 					.catch(() => {})
 					.finally(() => { if (!cancelled) setSettingsReady(true); });
@@ -158,25 +168,37 @@ window.__ModuleLoader__.load({
 					const queued = drawRef.current.latest;
 					if (queued !== null) { drawRef.current.latest = null; paintRef.current(queued); }
 				};
+				// Draw into a buffer, then copy onto the visible canvas in one go.
+				// Resizing the visible canvas clears it; doing that mid-stream is what
+				// made the picture flicker whenever the frame size changed between
+				// screencast frames and screenshot fallback frames.
+				const blit = (source, width, height) => {
+					const buffer = drawRef.current.buffer ?? (drawRef.current.buffer = document.createElement("canvas"));
+					if (buffer.width !== width) buffer.width = width;
+					if (buffer.height !== height) buffer.height = height;
+					const bctx = buffer.getContext("2d");
+					if (bctx !== null) bctx.drawImage(source, 0, 0);
+					// Only resize the visible canvas when the size really changed, and
+					// repaint immediately in the same frame so nothing is ever blank.
+					if (canvas.width !== width || canvas.height !== height) {
+						canvas.width = width;
+						canvas.height = height;
+					}
+					const ctx = canvas.getContext("2d");
+					if (ctx !== null) ctx.drawImage(buffer, 0, 0);
+					frameRef.current = { width, height };
+				};
 				const blob = new Blob([Uint8Array.from(atob(jpeg), (ch) => ch.charCodeAt(0))], { type: "image/jpeg" });
 				if (typeof createImageBitmap === "function") {
 					createImageBitmap(blob).then((bitmap) => {
-						if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
-						if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
-						const context = canvas.getContext("2d");
-						if (context !== null) context.drawImage(bitmap, 0, 0);
-						frameRef.current = { width: bitmap.width, height: bitmap.height };
+						blit(bitmap, bitmap.width, bitmap.height);
 						bitmap.close?.();
 					}).then(finish, finish);
 					return;
 				}
 				const image = new Image();
 				image.onload = () => {
-					if (canvas.width !== image.naturalWidth) canvas.width = image.naturalWidth;
-					if (canvas.height !== image.naturalHeight) canvas.height = image.naturalHeight;
-					const context = canvas.getContext("2d");
-					if (context !== null) context.drawImage(image, 0, 0);
-					frameRef.current = { width: image.naturalWidth, height: image.naturalHeight };
+					blit(image, image.naturalWidth, image.naturalHeight);
 					finish();
 				};
 				image.onerror = finish;
@@ -206,13 +228,13 @@ window.__ModuleLoader__.load({
 						height: rect === null || rect.height < 100 ? settings.height : Math.round(rect.height),
 						quality: settings.quality,
 						zoom: zoomRef.current,
-						scale: Math.min(2, window.devicePixelRatio || 1),
+						scale: hiDpiRef.current ? Math.min(2, window.devicePixelRatio || 1) : 1,
 					});
 				};
 				ws.onmessage = (event) => {
 					let message;
 					try { message = JSON.parse(event.data); } catch (e) { return; }
-					if (message.op === "ready") { setReady(true); setStatus("已连接"); return; }
+					if (message.op === "ready") { setReady(true); setStatus(`已连接${message.browser ? ` ${message.browser}` : ""}`); return; }
 					if (message.op === "meta" && typeof message.url === "string") { setUrl(message.url); return; }
 					if (message.op === "title" && typeof message.title === "string") { setTitle(message.title); return; }
 					if (message.op === "zoom" && typeof message.zoom === "number") {
@@ -231,6 +253,9 @@ window.__ModuleLoader__.load({
 						return;
 					}
 					if (message.op === "frame" && typeof message.jpeg === "string") {
+						if (message.viewport !== undefined && message.viewport !== null) {
+							viewportRef.current = { width: Number(message.viewport.width) || 1280, height: Number(message.viewport.height) || 800 };
+						}
 						const now = Date.now();
 						const frames = statsRef.current.frames;
 						frames.push({ at: now, bytes: Math.round(message.jpeg.length * 0.75) });
@@ -287,7 +312,7 @@ window.__ModuleLoader__.load({
 						op: "size",
 						width: Math.round(rect.width),
 						height: Math.round(rect.height),
-						scale: Math.min(2, window.devicePixelRatio || 1),
+						scale: hiDpiRef.current ? Math.min(2, window.devicePixelRatio || 1) : 1,
 					});
 				};
 				const schedule = () => { if (timer !== null) clearTimeout(timer); timer = setTimeout(sync, 200); };
@@ -322,11 +347,19 @@ window.__ModuleLoader__.load({
 					send({ op: "ping", t: Date.now() });
 					const now = Date.now();
 					const frames = statsRef.current.frames;
-					while (frames.length > 0 && frames[0].at < now - 10000) frames.shift();
-					const first = frames[0];
-					const last = frames[frames.length - 1];
-					const span = first === undefined || last === undefined ? 0 : (last.at - first.at) / 1000;
-					const fps = frames.length > 1 && span > 0 ? (frames.length - 1) / Math.max(span, 0.05) : 0;
+					while (frames.length > 0 && frames[0].at < now - 5000) frames.shift();
+					// Per-second buckets: `(n-1)/(last-first)` counted a burst as 95 fps and
+					// kept a stale high number while the stream was stalled. What the
+					// picture actually shows is how many frames arrived each second.
+					const buckets = [0, 0, 0, 0, 0];
+					for (const f of frames) {
+						const age = Math.floor((now - f.at) / 1000);
+						if (age >= 0 && age < 5) buckets[4 - age] += 1;
+					}
+					const complete = buckets.slice(0, 4);
+					const partial = buckets[4];
+					const partialFraction = (now % 1000) / 1000;
+					const fps = (complete.reduce((a, b) => a + b, 0) + partial / Math.max(partialFraction, 0.2)) / 5;
 					const bytes = frames.length === 0 ? 0 : frames.reduce((sum, f) => sum + f.bytes, 0) / frames.length;
 					const rtt = statsRef.current.rtt;
 					const rttMs = rtt.length === 0 ? 0 : rtt.reduce((sum, v) => sum + v, 0) / rtt.length;
@@ -354,9 +387,10 @@ window.__ModuleLoader__.load({
 				const inside = event.clientX - rect.left - offsetX;
 				const insideY = event.clientY - rect.top - offsetY;
 				if (inside < 0 || insideY < 0 || inside > renderedWidth || insideY > renderedHeight) return null;
+				const viewport = viewportRef.current;
 				return {
-					x: Math.round((inside * frame.width) / renderedWidth),
-					y: Math.round((insideY * frame.height) / renderedHeight),
+					x: Math.round((inside / renderedWidth) * viewport.width),
+					y: Math.round((insideY / renderedHeight) * viewport.height),
 				};
 			};
 
@@ -451,10 +485,14 @@ window.__ModuleLoader__.load({
 				setSavedNote("");
 				const body = {
 					cdpUrl: draft.cdpUrl,
-					quality: Math.round(clamp(draft.quality, 30, 95, 85)),
+					quality: Math.round(clamp(draft.quality, 1, 100, 70)),
 					width: Math.round(clamp(draft.width, 320, 3840, 1280)),
 					height: Math.round(clamp(draft.height, 200, 2160, 800)),
 					zoom: Math.round(clamp(draft.zoom, MIN_ZOOM, MAX_ZOOM, 1) * 100) / 100,
+					hiDpi: draft.hiDpi === true,
+					concurrency: Math.round(clamp(draft.concurrency ?? 16, 1, 255, 16)),
+					fps: Math.round(clamp(draft.fps ?? 0, 0, 120, 0)),
+					autoLaunch: draft.autoLaunch !== false,
 				};
 				fetch(SETTINGS_PATH, {
 					method: "POST",
@@ -466,6 +504,7 @@ window.__ModuleLoader__.load({
 					.then((result) => {
 						setSaving(false);
 						if (result === null || result.settings === undefined) { setSavedNote("保存失败"); return; }
+						probe();
 						setSettings(result.settings);
 						setDraft(result.settings);
 						setSavedNote("已保存");
@@ -473,14 +512,35 @@ window.__ModuleLoader__.load({
 						// zoom re-renders the page; the CDP URL takes effect on reconnect.
 						send({ op: "quality", quality: result.settings.quality });
 						applyZoom(result.settings.zoom);
+						// Supersampling is applied on the next size sync; nudge it now.
+						hiDpiRef.current = result.settings.hiDpi === true;
+						setHiDpi(result.settings.hiDpi === true);
+						send({ op: "concurrency", concurrency: result.settings.concurrency });
+						send({ op: "fps", fps: result.settings.fps });
+						window.dispatchEvent(new Event("resize"));
 					})
 					.catch(() => { setSaving(false); setSavedNote("保存失败"); });
 			};
+
+			const probe = react.useCallback(() => {
+				fetch("/dsh-browser/status", { credentials: "same-origin" })
+					.then((res) => res.json())
+					.then((data) => {
+						if (data.ok !== true) { setProbeNote("状态查询失败"); return; }
+						const st = data.stats ?? {};
+						setProbeNote(data.reachable === true
+							? `可达 · ${data.browser ?? ""}${data.protocol ? ` · 协议 ${data.protocol}` : ""}`
+								+ (typeof st.dropped === "number" ? ` · 丢帧 ${st.dropped}` : "")
+							: (data.error ?? "不可达"));
+					})
+					.catch(() => setProbeNote("状态查询失败"));
+			}, []);
 
 			const openPanel = () => {
 				setDraft({ ...settings, zoom });
 				setSavedNote("");
 				setPanelOpen((open) => !open);
+				probe();
 			};
 
 			return h("div", {
@@ -527,32 +587,80 @@ window.__ModuleLoader__.load({
 						},
 					}),
 					connected ? null : h("div", { className: "wb-hint" },
-						"点「重连」后这里会显示真实浏览器画面。",
+						"点「重连」后连接并显示画面。",
 						h("br"), h("br"),
-						"Host 会自己启动并连接 Chromium（CDP 127.0.0.1:9222），",
+						"默认连本机 127.0.0.1:9222，没在跑时插件会自动启动自带的 chrome-headless-shell。",
 						h("br"),
-						"画面由 Host 转发（/dsh-browser/cdp），登录会话保留在浏览器里。")),
+						"也可以把 CDP 地址改成别的机器（远程 Chrome 需 --remote-debugging-address=0.0.0.0）。",
+						h("br"), h("br"),
+						"当前：", settings.cdpUrl || "未配置")),
 				panelOpen ? h("div", { className: "wb-panel" },
 					h("div", { className: "wb-row" },
 						h("span", { className: "wb-label" }, "CDP 地址"),
 						h("input", {
 							className: "wb-field",
 							value: draft.cdpUrl,
+							placeholder: "http://127.0.0.1:9222",
 							spellCheck: false,
 							onChange: (event) => setDraft((previous) => ({ ...previous, cdpUrl: event.target.value })),
 						})),
+					h("div", { className: "wb-row" },
+						h("span", { className: "wb-label" }, "状态"),
+						h("span", { className: "wb-note" }, probeNote)),
 					h("div", { className: "wb-row" },
 						h("span", { className: "wb-label" }, "JPEG 质量"),
 						h("input", {
 							className: "wb-range",
 							type: "range",
-							min: 60,
-							max: 95,
+							min: 1,
+							max: 100,
 							step: 1,
 							value: draft.quality,
 							onChange: (event) => setDraft((previous) => ({ ...previous, quality: Number(event.target.value) })),
 						}),
 						h("span", { className: "wb-val" }, String(draft.quality))),
+					h("div", { className: "wb-row" },
+						h("span", { className: "wb-label" }, "抓帧并发"),
+						h("input", {
+							className: "wb-range",
+							type: "range",
+							min: 1,
+							max: 255,
+							step: 1,
+							value: draft.concurrency ?? 16,
+							title: "越大帧率越高，但会占满链路；实测 16 最优",
+							onChange: (event) => setDraft((previous) => ({ ...previous, concurrency: Number(event.target.value) })),
+						}),
+						h("span", { className: "wb-val" }, String(draft.concurrency ?? 16))),
+					h("div", { className: "wb-row" },
+						h("span", { className: "wb-label" }, "帧率上限"),
+						h("input", {
+							className: "wb-range",
+							type: "range",
+							min: 0,
+							max: 120,
+							step: 1,
+							value: draft.fps ?? 0,
+							title: "0 = 不限；>0 时丢帧到该速率",
+							onChange: (event) => setDraft((previous) => ({ ...previous, fps: Number(event.target.value) })),
+						}),
+						h("span", { className: "wb-val" }, draft.fps > 0 ? `${draft.fps}fps` : "不限")),
+					h("div", { className: "wb-row" },
+						h("span", { className: "wb-label" }, "自动启动无头"),
+						h("button", {
+							type: "button",
+							className: "wb-btn",
+							title: "CDP 地址是 127.0.0.1 且没在跑时，自动启动插件自带的 chrome-headless-shell",
+							onClick: () => setDraft((previous) => ({ ...previous, autoLaunch: previous.autoLaunch === false })),
+						}, draft.autoLaunch !== false ? "开" : "关")),
+					h("div", { className: "wb-row" },
+						h("span", { className: "wb-label" }, "高分屏清晰"),
+						h("button", {
+							type: "button",
+							className: "wb-btn",
+							title: "按屏幕 DPR 超采样：画面更清晰，但帧体积约 4 倍",
+							onClick: () => setDraft((previous) => ({ ...previous, hiDpi: !previous.hiDpi })),
+						}, draft.hiDpi === true ? "开" : "关")),
 					h("div", { className: "wb-row" },
 						h("span", { className: "wb-label" }, "页面缩放"),
 						h("input", {
@@ -595,11 +703,11 @@ window.__ModuleLoader__.load({
 			ctx.effect(() => {
 				const tabs = ctx.sidebarRightTabs;
 				if (tabs === undefined || typeof tabs.register !== "function") {
-					console.error("[browser-tab] sidebarRightTabs is unavailable");
+					console.error("[browser] sidebarRightTabs is unavailable");
 					return () => {};
 				}
 				return tabs.register(browserDefinition());
-			}, "browser-tab: page type");
+			}, "browser: page type");
 
 			ctx.inject(["slots"], (scope) => {
 				if (!scope || !scope.slots || typeof scope.slots.register !== "function") return;
