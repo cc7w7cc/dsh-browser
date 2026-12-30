@@ -61,6 +61,7 @@ select.wb-field:hover{border-color:var(--dsw-alias-border-l1)}
 .wb-range{flex:1;min-width:0;margin:0}
 .wb-val{flex:0 0 auto;width:42px;text-align:right;font-size:11px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary)}
 .wb-note{flex:1;min-width:0;font-size:11px;line-height:1.5;color:var(--dsw-alias-label-secondary);word-break:break-word}
+.wb-note.wb-warn{color:var(--dsw-alias-state-error-primary);font-weight:600}
 .wb-foot{display:flex;align-items:center;gap:6px;padding-top:10px;border-top:1px solid var(--dsw-alias-border-l1)}
 .wb-actions{display:flex;gap:6px;flex:1;justify-content:flex-end}
 .wb-panel::-webkit-scrollbar{width:8px}
@@ -89,20 +90,13 @@ select.wb-field:hover{border-color:var(--dsw-alias-border-l1)}
 		}
 
 		/** 五档编码组合 ↔ 设置字段。 */
+		/** 只有两档：JPEG（快）与 PNG（无损）。 */
 		function codecKey(settings) {
-			const codec = settings.codec === "jpeg" || settings.codec === "png" ? settings.codec : "webp";
-			if (codec !== "png") return codec;
-			if (settings.transcodeTo !== "webp") return "png";
-			return settings.losslessWebp === true ? "png>webpll" : "png>webp";
+			return settings.codec === "png" ? "png" : "jpeg";
 		}
 
 		function parseCodecKey(key) {
-			if (key === "png>webp") return { codec: "png", transcodeTo: "webp", losslessWebp: false };
-			if (key === "png>webpll") return { codec: "png", transcodeTo: "webp", losslessWebp: true };
-			if (key === "png") return { codec: "png", transcodeTo: "none", losslessWebp: false };
-			if (key === "jpeg") return { codec: "jpeg", transcodeTo: "none", losslessWebp: false };
-			if (key === "webp") return { codec: "webp", transcodeTo: "none", losslessWebp: false };
-			return { codec: "webp", transcodeTo: "none", losslessWebp: false };
+			return { codec: key === "png" ? "png" : "jpeg", transcodeTo: "none", losslessWebp: false };
 		}
 
 		function clamp(value, min, max, fallback) {
@@ -161,6 +155,8 @@ select.wb-field:hover{border-color:var(--dsw-alias-border-l1)}
 			const [settingsReady, setSettingsReady] = react.useState(false);
 			const [restarting, setRestarting] = react.useState(false);
 			const [audioDevices, setAudioDevices] = react.useState([]);
+			// 后端回显的「真实生效配置」；和面板选择不一致时会明示。
+			const [applied, setApplied] = react.useState(null);
 			const audioRef = react.useRef({ ctx: null, node: null, pending: [], starting: false });
 			// 二进制帧可能被拆成奇数长度，留一个字节到下一帧，保证 s16le 采样对齐。
 			const audioCarryRef = react.useRef(new Uint8Array(0));
@@ -474,6 +470,10 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 						return;
 					}
 					if (message.op === "error") { setErrorState(true); setStatus(`错误：${message.message}`); return; }
+					if (message.op === "applied" && message.config !== null && typeof message.config === "object") {
+						setApplied(message.config);
+						return;
+					}
 					if (message.op === "audio-format") {
 						audioChannelsRef.current = message.channels === 1 ? 1 : 2;
 						const node = audioRef.current.node;
@@ -952,6 +952,18 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 					.catch(() => {});
 			};
 
+			// 后端回显 vs 面板选择：不一致就明说，不猜。
+			const applyState = (() => {
+				if (applied === null) return { cls: "bad", text: "未知（后端还没回显）" };
+				const parts = [];
+				if (applied.codec !== codecKey(draft)) parts.push(`编码 ${applied.codec}≠${codecKey(draft)}`);
+				if (applied.quality !== Math.round(draft.quality) && applied.codec !== "png") parts.push(`画质 ${applied.quality}≠${Math.round(draft.quality)}`);
+				if (applied.concurrency !== Math.round(draft.concurrency ?? 4)) parts.push(`并发 ${applied.concurrency}≠${Math.round(draft.concurrency ?? 4)}`);
+				if (parts.length > 0) return { cls: "bad", text: `⚠ 未同步：${parts.join("，")}` };
+				const vp = applied.viewport === undefined ? "" : ` · ${applied.viewport.width}×${applied.viewport.height}`;
+				return { cls: "ok", text: `${applied.codec} q${applied.quality} · 并发 ${applied.concurrency}${vp}${applied.screencasting === true ? "" : " · screencast 未启动"}` };
+			})();
+
 			// 状态灯：运行中=绿；卡顿/资源紧张、崩溃/未启动=红。
 			const health = (() => {
 				if (lagging) return { level: "bad", label: "卡顿" };
@@ -1027,6 +1039,9 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 							onChange: (event) => setDraft((previous) => ({ ...previous, cdpUrl: event.target.value })),
 						})),
 					h("div", { className: "wb-row" },
+						h("span", { className: "wb-label" }, "生效"),
+						h("span", { className: applyState.cls === "ok" ? "wb-note" : "wb-note wb-warn" }, applyState.text)),
+					h("div", { className: "wb-row" },
 						h("span", { className: "wb-label" }, "状态"),
 						h("span", { className: "wb-note" }, probeNote)),
 					h("div", { className: "wb-row" },
@@ -1078,7 +1093,7 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 						h("select", {
 							className: "wb-field",
 							value: codecKey(draft),
-							title: "直接=让 Chrome 编码（省 CPU）；PNG→WebP=Chrome 发无损 PNG，Host 用 sharp 重新压（源始终无损）",
+							title: "只两档：JPEG（编码快、体积大）与 PNG（无损、体积更大更慢）",
 							onChange: (event) => {
 								const next = parseCodecKey(event.target.value);
 								setDraft((previous) => ({ ...previous, ...next }));
@@ -1089,10 +1104,8 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 								send({ op: "transcode", transcodeTo: next.transcodeTo, losslessWebp: next.losslessWebp });
 							},
 						},
-							h("option", { value: "jpeg" }, "JPEG 直接（推荐：大画面/视频）"),
-							h("option", { value: "webp" }, "WebP（省带宽 · 视频会掉帧）"),
-							h("option", { value: "png" }, "PNG 直接（无损）"),
-							h("option", { value: "png>webp" }, "PNG→WebP 中转压缩（弱网首选）"))),
+							h("option", { value: "jpeg" }, "JPEG"),
+							h("option", { value: "png" }, "PNG（无损）"))),
 					h("div", { className: "wb-row" },
 						h("span", { className: "wb-label" }, "并发抓图"),
 						h("input", {
