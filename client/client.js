@@ -56,6 +56,7 @@ window.__ModuleLoader__.load({
 .wb-val{flex:0 0 auto;width:42px;text-align:right;font-size:11px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary)}
 .wb-note{flex:1;min-width:0;font-size:11px;line-height:1.5;color:var(--dsw-alias-label-secondary);word-break:break-word}
 .wb-foot{display:flex;align-items:center;gap:6px;padding-top:10px;border-top:1px solid var(--dsw-alias-border-l1)}
+.wb-actions{display:flex;gap:6px;flex:1;justify-content:flex-end}
 .wb-foot .wb-note{flex:1;min-width:0}
 .wb-field[type=number]{min-width:64px}
 `;
@@ -126,6 +127,8 @@ window.__ModuleLoader__.load({
 
 			const rootRef = react.useRef(null);
 			const wsRef = react.useRef(null);
+			// 用户点了「关闭浏览器」后，不再自动重连（否则 3 秒后又会把无头拉起来）。
+			const closedByUserRef = react.useRef(false);
 			const canvasRef = react.useRef(null);
 			const lastSent = react.useRef({ width: 0, height: 0 });
 			const frameRef = react.useRef({ width: 1280, height: 800 });
@@ -277,6 +280,8 @@ window.__ModuleLoader__.load({
 				ws.onerror = () => setStatus("WebSocket 出错");
 			}, [settings, url, send]);
 			connectRef.current = connect;
+			// 手动重连 / 打开浏览器：清掉「用户已关闭」标记再连。
+			const manualConnect = () => { closedByUserRef.current = false; connectRef.current(); };
 
 			// Connect as soon as the tab opens, but only after the saved settings
 			// arrived: connecting with the defaults would ignore a saved quality/zoom.
@@ -551,7 +556,49 @@ window.__ModuleLoader__.load({
 				postSettings(next);
 			};
 
+			const openBrowser = () => {
+				closedByUserRef.current = false;
+				setSavedNote("正在打开浏览器…");
+				fetch("/dsh-browser/control", {
+					method: "POST",
+					credentials: "same-origin",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ action: "open" }),
+				})
+					.then((response) => (response.ok ? response.json() : null))
+					.then((result) => {
+						if (result === null || result.ok !== true) { setSavedNote(`打开失败：${result && result.error ? result.error : "未知错误"}`); return; }
+						setSavedNote(result.note || "浏览器已打开");
+						try { wsRef.current?.close(); } catch (e) {}
+						wsRef.current = null;
+						setTimeout(() => { connectRef.current?.(); }, 300);
+					})
+					.catch(() => setSavedNote("打开失败"));
+			};
+
+			const closeBrowser = () => {
+				closedByUserRef.current = true;
+				fetch("/dsh-browser/control", {
+					method: "POST",
+					credentials: "same-origin",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ action: "close" }),
+				})
+					.then((response) => (response.ok ? response.json() : null))
+					.then((result) => {
+						if (result === null || result.ok !== true) { closedByUserRef.current = false; setSavedNote(`关闭失败：${result && result.error ? result.error : "未知错误"}`); return; }
+						setSavedNote(result.note || "浏览器已关闭");
+						try { wsRef.current?.close(); } catch (e) {}
+						wsRef.current = null;
+						setConnected(false);
+						setReady(false);
+						setTimeout(() => setStatus("浏览器已关闭"), 60);
+					})
+					.catch(() => { closedByUserRef.current = false; setSavedNote("关闭失败"); });
+			};
+
 			const restartBrowser = () => {
+				closedByUserRef.current = false;
 				setRestarting(true);
 				fetch("/dsh-browser/restart", { method: "POST", credentials: "same-origin" })
 					.then((response) => (response.ok ? response.json() : null))
@@ -602,7 +649,7 @@ window.__ModuleLoader__.load({
 					h("button", { className: "wb-btn", type: "button", onClick: () => applyZoom(zoom + 0.1), title: "放大（Ctrl +）", disabled: zoom >= MAX_ZOOM }, "+"),
 					connected
 						? h("button", { className: "wb-btn", type: "button", onClick: () => { wsRef.current?.close(); } }, "断开")
-						: h("button", { className: "wb-btn", type: "button", onClick: connect }, "重连"),
+						: h("button", { className: "wb-btn", type: "button", onClick: manualConnect }, "重连"),
 					h("button", { className: `wb-btn${panelOpen ? " wb-on" : ""}`, type: "button", onClick: openPanel, title: "设置" }, "⚙")),
 				h("div", { className: "wb-stage" },
 					h("canvas", {
@@ -639,6 +686,12 @@ window.__ModuleLoader__.load({
 					h("div", { className: "wb-row" },
 						h("span", { className: "wb-label" }, "状态"),
 						h("span", { className: "wb-note" }, probeNote)),
+					h("div", { className: "wb-row" },
+						h("span", { className: "wb-label" }, "浏览器"),
+						h("span", { className: "wb-actions" },
+							h("button", { className: "wb-btn", type: "button", onClick: openBrowser, title: "启动本地无头浏览器（远程 CDP 只探测）" }, "打开"),
+							h("button", { className: "wb-btn", type: "button", onClick: closeBrowser, title: "关闭本地无头浏览器（远程 CDP 只断开面板连接）" }, "关闭"),
+							h("button", { className: "wb-btn", type: "button", disabled: restarting, onClick: restartBrowser, title: "重启无头浏览器并清理磁盘缓存（保留登录态）" }, restarting ? "重启中…" : "重启"))),
 					h("div", { className: "wb-row" },
 						h("span", { className: "wb-label" }, "JPEG 质量"),
 						h("input", {
@@ -719,7 +772,6 @@ window.__ModuleLoader__.load({
 					h("div", { className: "wb-foot" },
 						h("span", { className: "wb-note" }, savedNote),
 						h("button", { className: "wb-btn", type: "button", disabled: saving, onClick: resetSettings, title: "恢复默认设置并保存" }, "重置"),
-						h("button", { className: "wb-btn", type: "button", disabled: restarting, onClick: restartBrowser, title: "重启无头浏览器并清理磁盘缓存（保留登录态）" }, restarting ? "重启中…" : "重启浏览器"),
 						h("button", { className: "wb-btn wb-btn-main", type: "button", disabled: saving, onClick: saveSettings }, saving ? "保存中…" : "保存"))) : null,
 				h("div", { className: "wb-status" },
 					`${status}${title ? ` · ${title}` : ""}${url ? ` · ${url}` : ""} · ${stats.fps}fps ${stats.frameKb}KB ${stats.rttMs}ms`));

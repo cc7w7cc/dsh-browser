@@ -31,6 +31,7 @@ tools/fetch-headless.mjs  从 npm 镜像下载 chrome-headless-shell 到 headles
 | `GET /dsh-browser/status` | GET | required | `cdpUrl / quality / zoom / hiDpi / concurrency / fps / reachable / running / browser / stats` |
 | `/dsh-browser/settings` | GET/POST | required | 读写 `~/.dsh/browser.json` |
 | `/dsh-browser/restart` | POST | required | 重启内置无头浏览器并清磁盘缓存（保留 cookie/登录） |
+| `/dsh-browser/control` | POST | required | `{action:'open'|'close'|'restart'}`：打开 / 关闭 / 重启内置无头（远程 CDP 只探测或断开面板连接） |
 
 设置项（`~/.dsh/browser.json`）：
 
