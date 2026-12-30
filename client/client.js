@@ -113,6 +113,7 @@ window.__ModuleLoader__.load({
 			const rootRef = react.useRef(null);
 			const wsRef = react.useRef(null);
 			const canvasRef = react.useRef(null);
+			const lastSent = react.useRef({ width: 0, height: 0 });
 			const frameRef = react.useRef({ width: 1280, height: 800 });
 			const zoomRef = react.useRef(1);
 			const moveRef = react.useRef({ at: 0, pending: null, timer: null });
@@ -281,6 +282,7 @@ window.__ModuleLoader__.load({
 				const sync = () => {
 					const rect = canvas.getBoundingClientRect();
 					if (rect.width < 100 || rect.height < 100) return;
+					lastSent.current = { width: Math.round(rect.width), height: Math.round(rect.height) };
 					send({
 						op: "size",
 						width: Math.round(rect.width),
@@ -291,12 +293,24 @@ window.__ModuleLoader__.load({
 				const schedule = () => { if (timer !== null) clearTimeout(timer); timer = setTimeout(sync, 200); };
 				const observer = typeof ResizeObserver === "function" ? new ResizeObserver(schedule) : null;
 				observer?.observe(canvas);
+				// The host panel / DSH fullscreen changes the ancestor box without
+				// firing a window resize; observe it too, and keep a slow poll as a
+				// last resort so a missed notification cannot leave a stale bitmap.
+				const root = rootRef.current;
+				if (root !== null && observer !== null) observer.observe(root);
 				window.addEventListener("resize", schedule);
+				document.addEventListener("fullscreenchange", schedule);
+				const poll = setInterval(() => {
+					const rect = canvas.getBoundingClientRect();
+					if (Math.abs(rect.width - lastSent.current.width) > 2 || Math.abs(rect.height - lastSent.current.height) > 2) schedule();
+				}, 1500);
 				schedule();
 				return () => {
 					if (timer !== null) clearTimeout(timer);
 					observer?.disconnect();
 					window.removeEventListener("resize", schedule);
+					document.removeEventListener("fullscreenchange", schedule);
+					clearInterval(poll);
 				};
 			}, [ready, send]);
 
