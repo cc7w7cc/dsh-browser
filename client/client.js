@@ -644,6 +644,11 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 					cancelled = true;
 					if (timer !== null) clearTimeout(timer);
 					clearInterval(interval);
+					// 标签被关掉时必须断开连接：Host 收到 socket 关闭才会关掉对应的
+					// CDP target，否则远程浏览器里那个页面会一直在后台常驻。
+					const ws = wsRef.current;
+					wsRef.current = null;
+					if (ws !== null) { try { ws.close(); } catch (error) { /* already gone */ } }
 				};
 			}, [settingsReady]);
 
