@@ -13,10 +13,18 @@ import { spawn } from 'node:child_process'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const TARGET = join(ROOT, 'headless')
+// 下载源，按顺序尝试：
+//   1. 本仓库的 GitHub Release 附件（如果有人传过，最快最稳）
+//   2. npmmirror（国内快）
+//   3. Google 官方
+// 也可以用环境变量 DSH_BROWSER_ZIP=文件或 URL 直接指定。
+const REPO = 'cc7w7cc/dsh-browser'
+const RELEASE_TAG = 'headless-159.0.8154.6'
 const MIRRORS = [
   'https://registry.npmmirror.com/-/binary/chrome-for-testing',
   'https://storage.googleapis.com/chrome-for-testing-public',
 ]
+const RELEASE_BASE = `https://github.com/${REPO}/releases/download/${RELEASE_TAG}`
 
 /** 本机对应的 chrome-for-testing 平台目录名。 */
 function platformTag() {
@@ -68,14 +76,47 @@ if (arg === '-h' || arg === '--help') {
 }
 
 const tag = platformTag()
-const wanted = arg
-const source = wanted === undefined ? await latestVersion() : { base: MIRRORS[0], version: wanted }
 const fileName = `chrome-headless-shell-${tag}.zip`
-const zipUrl = `${source.base}/${source.version}/${tag}/${fileName}`
-console.log(`平台 ${tag}  版本 ${source.version}`)
-console.log(`下载 ${zipUrl}`)
-const res = await fetch(zipUrl, { signal: AbortSignal.timeout(600000) })
-if (!res.ok) throw new Error(`下载失败 HTTP ${res.status}`)
+
+/** 依次试：手动指定的 zip → Release 附件 → 各镜像。 */
+async function resolveDownload() {
+  const manual = process.env.DSH_BROWSER_ZIP
+  if (manual !== undefined && manual.length > 0) return { url: manual, label: '手动指定' }
+  // 版本没指定时两个来源的版本可能不同，所以分两轮：先决定版本，再拼 URL。
+  const fixed = arg
+  const candidates = []
+  if (fixed !== undefined) {
+    candidates.push({ url: `${RELEASE_BASE}/${fileName}`, label: `Release ${RELEASE_TAG}`, version: fixed })
+    for (const base of MIRRORS) candidates.push({ url: `${base}/${fixed}/${tag}/${fileName}`, label: base, version: fixed })
+    return candidates
+  }
+  candidates.push({ url: `${RELEASE_BASE}/${fileName}`, label: `Release ${RELEASE_TAG}`, version: RELEASE_TAG.replace('headless-', '') })
+  const latest = await latestVersion().catch(() => null)
+  if (latest !== null) {
+    for (const base of [latest.base, ...MIRRORS]) {
+      candidates.push({ url: `${base}/${latest.version}/${tag}/${fileName}`, label: base, version: latest.version })
+    }
+  }
+  return candidates
+}
+
+const candidates = await resolveDownload()
+if (!Array.isArray(candidates) || candidates.length === 0) throw new Error('没有可用的下载源')
+let res = null
+let used = null
+for (const candidate of candidates) {
+  console.log(`尝试 ${candidate.label}：${candidate.url}`)
+  try {
+    const attempt = await fetch(candidate.url, { signal: AbortSignal.timeout(600000), redirect: 'follow' })
+    if (attempt.ok) { res = attempt; used = candidate; break }
+    console.log(`  → HTTP ${attempt.status}，换下一个`)
+  } catch (error) {
+    console.log(`  → ${error?.message ?? error}，换下一个`)
+  }
+}
+if (res === null) throw new Error('所有下载源都失败了；可以手动下载 zip 后设置 DSH_BROWSER_ZIP 指向它')
+const source = used
+console.log(`平台 ${tag}  版本 ${source.version}  来源 ${source.label}`)
 await mkdir(TARGET, { recursive: true })
 const zipPath = join(TARGET, fileName)
 await writeFile(zipPath, Buffer.from(await res.arrayBuffer()))

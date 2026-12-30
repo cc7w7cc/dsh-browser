@@ -18,13 +18,15 @@ DSH 插件市场搜 **dsh-browser**，或者命令行：
 dsh plugin --profile web add github:cc7w7cc/dsh-browser
 ```
 
-装完如果提示找不到浏览器，跑一次：
+**自带浏览器**：Linux x64 的可以直接从 [Releases](https://github.com/cc7w7cc/dsh-browser/releases) 下 zip 解压到 `headless/`；
+其他系统跑一次：
 
 ```sh
 node tools/fetch-headless.mjs
 ```
 
-它会自动识别你的系统（Windows / macOS / Linux，Intel 或 ARM）并下载对应的浏览器。
+它会按顺序尝试：本仓库 Release 附件 → npmmirror → Google 官方，自动识别系统（Windows / macOS / Linux，Intel 或 ARM）。
+下载不了就手动下 zip，然后 `DSH_BROWSER_ZIP=/path/to.zip node tools/fetch-headless.mjs`。
 
 ## 怎么用
 

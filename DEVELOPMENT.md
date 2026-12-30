@@ -84,6 +84,17 @@ tools/fetch-headless.mjs  从 npm 镜像下载 chrome-headless-shell 到 headles
 
 `~/.dsh/browser-profile` 里存的是登录 cookie 等会话数据，删它等于退出所有登录。
 
+## 二进制分发
+
+`chrome-headless-shell` 单个二进制 216MB，超过 GitHub 单文件 100MB 上限，**不能进 git**。
+所以分成两条路：
+
+1. **GitHub Release 附件**：仓库 `dsh-browser` 的 `headless-<版本>` Release 里放各平台 zip
+   （Linux x64 已有：`headless-159.0.8154.6`）；
+2. **`tools/fetch-headless.mjs`**：Release 附件 → npmmirror → Google 逐一尝试，支持 `DSH_BROWSER_ZIP` 手动指定。
+
+新增平台只要用 `gh release upload <tag> chrome-headless-shell-<平台>.zip` 传上去即可，脚本无需改动。
+
 ## 平台能力
 
 | 能力 | Linux | macOS | Windows |
