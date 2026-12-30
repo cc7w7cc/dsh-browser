@@ -78,6 +78,7 @@ window.__ModuleLoader__.load({
 			return {
 				id: TAB_ID,
 				kind: KIND,
+				multiple: true,
 				keepMounted: true,
 				priority: "extension",
 				title: () => "浏览器",
