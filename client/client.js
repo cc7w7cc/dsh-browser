@@ -21,7 +21,7 @@ window.__ModuleLoader__.load({
 		const STATUS_PATH = "/dsh-browser/status";
 
 		/** Same defaults as the host: settings.json wins once it is fetched. */
-		const DEFAULT_SETTINGS = { cdpUrl: "http://127.0.0.1:9222", quality: 80, width: 1920, height: 1080, zoom: 1, hiDpi: false, concurrency: 4, fps: 0, audioOutput: "panel", audioQuality: "high", codec: "png", transcodeTo: "none", losslessWebp: false, bitrate: 0, decode: "auto" };
+		const DEFAULT_SETTINGS = { cdpUrl: "http://127.0.0.1:9222", quality: 80, width: 1920, height: 1080, zoom: 1, hiDpi: false, concurrency: 4, fps: 0, audioOutput: "panel", audioQuality: "high", codec: "webp", transcodeTo: "none", losslessWebp: false, bitrate: 0, decode: "auto" };
 
 		const MIN_ZOOM = 0.5;
 		const MAX_ZOOM = 2;
@@ -101,7 +101,7 @@ select.wb-field:hover{border-color:var(--dsw-alias-border-l1)}
 			if (key === "png>webpll") return { codec: "png", transcodeTo: "webp", losslessWebp: true };
 			if (key === "png") return { codec: "png", transcodeTo: "none", losslessWebp: false };
 			if (key === "jpeg") return { codec: "jpeg", transcodeTo: "none", losslessWebp: false };
-			return { codec: "png", transcodeTo: "none", losslessWebp: false };
+			return { codec: "webp", transcodeTo: "none", losslessWebp: false };
 		}
 
 		function clamp(value, min, max, fallback) {
@@ -1071,20 +1071,7 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 							title: "有损画质：数值越高越清晰、帧越大（PNG 直传时无效）",
 							onChange: (event) => setDraft((previous) => ({ ...previous, quality: Number(event.target.value) })),
 						}),
-						h("span", { className: "wb-val" }, codecKey(draft) === "png" ? "无损" : String(draft.quality))),
-					h("div", { className: "wb-row" },
-						h("span", { className: "wb-label" }, "码率上限"),
-						h("input", {
-							className: "wb-range",
-							type: "range",
-							min: 0,
-							max: 5000,
-							step: 50,
-							value: draft.bitrate ?? 0,
-							title: "0 = 不限（画质固定）；>0 时按实测带宽自动调画质去贴近这个目标（KB/s）",
-							onChange: (event) => setDraft((previous) => ({ ...previous, bitrate: Number(event.target.value) })),
-						}),
-						h("span", { className: "wb-val" }, draft.bitrate > 0 ? `${draft.bitrate}KB/s` : "不限")),
+						h("span", { className: "wb-val" }, String(draft.quality))),
 					h("div", { className: "wb-row" },
 						h("span", { className: "wb-label" }, "格式"),
 						h("select", {
