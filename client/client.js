@@ -21,7 +21,7 @@ window.__ModuleLoader__.load({
 		const STATUS_PATH = "/dsh-browser/status";
 
 		/** Same defaults as the host: settings.json wins once it is fetched. */
-		const DEFAULT_SETTINGS = { cdpUrl: "http://127.0.0.1:9222", quality: 80, width: 1920, height: 1080, zoom: 1, hiDpi: false, concurrency: 1, fps: 0, audioOutput: "panel", audioQuality: "high", codec: "webp", bitrate: 0, decode: "auto" };
+		const DEFAULT_SETTINGS = { cdpUrl: "http://127.0.0.1:9222", quality: 80, width: 1920, height: 1080, zoom: 1, hiDpi: false, concurrency: 4, fps: 0, audioOutput: "panel", audioQuality: "high", codec: "webp", transcodeTo: "none", losslessWebp: false, bitrate: 0, decode: "auto" };
 
 		const MIN_ZOOM = 0.5;
 		const MAX_ZOOM = 2;
@@ -86,6 +86,22 @@ select.wb-field:hover{border-color:var(--dsw-alias-border-l1)}
 				const hostName = new URL(url).hostname;
 				return hostName === "127.0.0.1" || hostName === "localhost" || hostName === "::1" || hostName === "[::1]";
 			} catch (e) { return false; }
+		}
+
+		/** 五档编码组合 ↔ 设置字段。 */
+		function codecKey(settings) {
+			const codec = settings.codec === "jpeg" || settings.codec === "png" ? settings.codec : "webp";
+			if (codec !== "png") return codec;
+			if (settings.transcodeTo !== "webp") return "png";
+			return settings.losslessWebp === true ? "png>webpll" : "png>webp";
+		}
+
+		function parseCodecKey(key) {
+			if (key === "png>webp") return { codec: "png", transcodeTo: "webp", losslessWebp: false };
+			if (key === "png>webpll") return { codec: "png", transcodeTo: "webp", losslessWebp: true };
+			if (key === "png") return { codec: "png", transcodeTo: "none", losslessWebp: false };
+			if (key === "jpeg") return { codec: "jpeg", transcodeTo: "none", losslessWebp: false };
+			return { codec: "webp", transcodeTo: "none", losslessWebp: false };
 		}
 
 		function clamp(value, min, max, fallback) {
@@ -795,6 +811,8 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 							return;
 						}
 						send({ op: "codec", codec: result.settings.codec || "webp" });
+						send({ op: "transcode", transcodeTo: result.settings.transcodeTo || "none", losslessWebp: result.settings.losslessWebp === true });
+						send({ op: "concurrency", concurrency: result.settings.concurrency });
 						decodeRef.current = result.settings.decode === "bitmap" ? "bitmap" : "auto";
 						send({ op: "quality", quality: result.settings.quality });
 						applyZoom(result.settings.zoom);
@@ -810,13 +828,15 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 					cdpUrl: draft.cdpUrl,
 					quality: Math.round(clamp(draft.quality, 1, 100, 80)),
 					codec: draft.codec === "jpeg" || draft.codec === "png" ? draft.codec : "webp",
+					transcodeTo: draft.transcodeTo === "webp" || draft.transcodeTo === "jpeg" ? draft.transcodeTo : "none",
+					losslessWebp: draft.losslessWebp === true,
 					bitrate: Math.round(clamp(draft.bitrate ?? 0, 0, 20000, 0)),
+					concurrency: Math.round(clamp(draft.concurrency ?? 4, 1, 255, 4)),
 					decode: draft.decode === "bitmap" ? "bitmap" : "auto",
 					width: Math.round(clamp(draft.width, 320, 3840, 1920)),
 					height: Math.round(clamp(draft.height, 200, 2160, 1080)),
 					zoom: Math.round(clamp(draft.zoom, MIN_ZOOM, MAX_ZOOM, 1) * 100) / 100,
 					hiDpi: draft.hiDpi === true,
-					concurrency: Math.round(clamp(draft.concurrency ?? 1, 1, 255, 1)),
 					fps: Math.round(clamp(draft.fps ?? 0, 0, 120, 0)),
 					audioOutput: typeof draft.audioOutput === "string" && draft.audioOutput.length > 0 ? draft.audioOutput : "panel",
 					audioQuality: draft.audioQuality === "low" ? "low" : "high",
@@ -1047,12 +1067,11 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 							min: 1,
 							max: 100,
 							step: 1,
-							disabled: draft.codec === "png",
 							value: draft.quality,
-							title: "有损画质：数值越高越清晰、帧越大（选「无损 PNG」时此项无效）",
+							title: "有损画质：数值越高越清晰、帧越大（PNG 直传时无效）",
 							onChange: (event) => setDraft((previous) => ({ ...previous, quality: Number(event.target.value) })),
 						}),
-						h("span", { className: "wb-val" }, draft.codec === "png" ? "无损" : String(draft.quality))),
+						h("span", { className: "wb-val" }, codecKey(draft) === "png" ? "无损" : String(draft.quality))),
 					h("div", { className: "wb-row" },
 						h("span", { className: "wb-label" }, "码率上限"),
 						h("input", {
@@ -1070,31 +1089,32 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 						h("span", { className: "wb-label" }, "格式"),
 						h("select", {
 							className: "wb-field",
-							value: draft.codec === "jpeg" || draft.codec === "png" ? draft.codec : "webp",
-							title: "WebP 同画质比 JPEG 小约一半（实测 1280×800：WebP80 19KB / JPEG80 36KB）；PNG 无损但更大（42KB）",
+							value: codecKey(draft),
+							title: "直接=让 Chrome 编码（省 CPU）；PNG→WebP=Chrome 发无损 PNG，Host 用 sharp 重新压（源始终无损）",
 							onChange: (event) => {
-								const next = event.target.value;
-								setDraft((previous) => ({ ...previous, codec: next }));
-								send({ op: "codec", codec: next });
+								const next = parseCodecKey(event.target.value);
+								setDraft((previous) => ({ ...previous, ...next }));
+								send({ op: "codec", codec: next.codec });
+								send({ op: "transcode", transcodeTo: next.transcodeTo, losslessWebp: next.losslessWebp });
 							},
 						},
-							h("option", { value: "webp" }, "WebP（推荐）"),
-							h("option", { value: "jpeg" }, "JPEG"),
-							h("option", { value: "png" }, "PNG 无损"))),
+							h("option", { value: "webp" }, "WebP 直接（推荐）"),
+							h("option", { value: "jpeg" }, "JPEG 直接"),
+							h("option", { value: "png" }, "PNG 直接（无损）"),
+							h("option", { value: "png>webp" }, "PNG→WebP 中转压缩（弱网首选）"))),
 					h("div", { className: "wb-row" },
-						h("span", { className: "wb-label" }, "解码"),
-						h("select", {
-							className: "wb-field",
-							value: draft.decode === "bitmap" ? "bitmap" : "auto",
-							title: webCodecsRef.current ? "自动 = 优先 WebCodecs（离屏解码，可走平台解码器）；兼容 = createImageBitmap" : "当前浏览器没有 WebCodecs，只能用 createImageBitmap",
-							onChange: (event) => {
-								const next = event.target.value;
-								decodeRef.current = next === "bitmap" ? "bitmap" : "auto";
-								setDraft((previous) => ({ ...previous, decode: next }));
-							},
-						},
-							h("option", { value: "auto" }, webCodecsRef.current ? "自动（硬解优先）" : "自动（无 WebCodecs）"),
-							h("option", { value: "bitmap" }, "兼容（createImageBitmap）"))),
+						h("span", { className: "wb-label" }, "并发抓图"),
+						h("input", {
+							className: "wb-range",
+							type: "range",
+							min: 1,
+							max: 255,
+							step: 1,
+							value: draft.concurrency ?? 4,
+							title: "并行抓图的数量：抓帧/编码/传输重叠，帧率高；太高会抢带宽",
+							onChange: (event) => setDraft((previous) => ({ ...previous, concurrency: Number(event.target.value) })),
+						}),
+						h("span", { className: "wb-val" }, String(draft.concurrency ?? 4))),
 					h("div", { className: "wb-row" },
 						h("span", { className: "wb-label" }, "高分屏清晰"),
 						h("button", {
