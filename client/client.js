@@ -532,16 +532,30 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 						return;
 					}
 					if (message.op === "download-url" && typeof message.url === "string") {
-						// 统一走 Host 代理：不依赖 CORS，也不用在远程机器上落盘。
+						// 先让 Host 去取，取到了才触发保存：这样失败时给一句原因，
+						// 而不是让浏览器弹一个「失败 - 未发现文件」的空下载。
 						const name = typeof message.name === "string" && message.name.length > 0 ? message.name : "download";
 						const href = `/dsh-browser/proxy?url=${encodeURIComponent(message.url)}&name=${encodeURIComponent(name)}`;
-						const anchor = document.createElement("a");
-						anchor.href = href;
-						anchor.download = name;
-						document.body.appendChild(anchor);
-						anchor.click();
-						anchor.remove();
-						setSavedNote(`已交给本机浏览器下载：${name}`);
+						setSavedNote(`正在取回：${name}`);
+						fetch(href, { credentials: "same-origin" })
+							.then(async (response) => {
+								if (!response.ok) {
+									const detail = await response.json().catch(() => null);
+									setSavedNote(`下载失败：${detail?.error ?? `HTTP ${response.status}`}（${name}）`);
+									return;
+								}
+								const blob = await response.blob();
+								const objectUrl = URL.createObjectURL(blob);
+								const anchor = document.createElement("a");
+								anchor.href = objectUrl;
+								anchor.download = name;
+								document.body.appendChild(anchor);
+								anchor.click();
+								anchor.remove();
+								setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+								setSavedNote(`已保存：${name}（${Math.round(blob.size / 1024)}KB）`);
+							})
+							.catch(() => setSavedNote(`下载失败：取回出错（${name}）`));
 						return;
 					}
 					if (message.op === "download" && typeof message.token === "string") {
