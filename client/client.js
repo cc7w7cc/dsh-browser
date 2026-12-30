@@ -21,7 +21,7 @@ window.__ModuleLoader__.load({
 		const STATUS_PATH = "/dsh-browser/status";
 
 		/** Same defaults as the host: settings.json wins once it is fetched. */
-		const DEFAULT_SETTINGS = { cdpUrl: "http://127.0.0.1:9222", quality: 80, width: 1920, height: 1080, zoom: 1, hiDpi: false, concurrency: 4, fps: 0, audioOutput: "panel", audioQuality: "high", codec: "jpeg", transcodeTo: "none", losslessWebp: false, bitrate: 0, decode: "auto" };
+		const DEFAULT_SETTINGS = { cdpUrl: "http://127.0.0.1:9222", quality: 80, width: 1920, height: 1080, zoom: 1, hiDpi: false, concurrency: 4, fps: 0, audioOutput: "none", audioQuality: "high", codec: "jpeg", transcodeTo: "none", losslessWebp: false, bitrate: 0, decode: "auto" };
 
 		const MIN_ZOOM = 0.5;
 		const MAX_ZOOM = 2;
