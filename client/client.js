@@ -44,7 +44,11 @@ window.__ModuleLoader__.load({
 .wb-canvas{width:100%;height:100%;object-fit:contain;background:#0b0b0c;cursor:default;display:block}
 .wb-hint{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:16px;font-size:12px;line-height:1.8;background:#0b0b0c;color:#e8e8ea}
 .wb-hint code{background:#1c1c20;border:1px solid rgba(255,255,255,.16);color:#e8e8ea;border-radius:5px;padding:1px 5px;font-size:11px;word-break:break-all}
-.wb-status{flex:0 0 auto;padding:4px 8px;font-size:10px;color:var(--dsw-alias-label-tertiary);border-top:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wb-status{flex:0 0 auto;display:flex;align-items:center;gap:6px;padding:4px 8px;font-size:10px;color:var(--dsw-alias-label-tertiary);border-top:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);white-space:nowrap;overflow:hidden}
+.wb-dot{flex:0 0 auto;width:8px;height:8px;border-radius:50%;background:var(--dsw-alias-state-error-primary)}
+.wb-dot.is-ok{background:var(--dsw-alias-state-success-primary)}
+.wb-health{flex:0 0 auto;font-weight:600;color:var(--dsw-alias-label-secondary)}
+.wb-status-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .wb-panel{position:absolute;top:40px;right:8px;z-index:5;width:288px;max-height:calc(100% - 56px);overflow:auto;box-sizing:border-box;padding:12px 14px;border-radius:12px;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l2);box-shadow:0 10px 30px rgba(0,0,0,.35);display:flex;flex-direction:column;gap:10px}
 .wb-row{display:flex;align-items:center;gap:8px;justify-content:space-between}
 .wb-label{flex:0 0 auto;min-width:56px;font-size:11px;color:var(--dsw-alias-label-secondary)}
@@ -124,11 +128,17 @@ window.__ModuleLoader__.load({
 			const [savedNote, setSavedNote] = react.useState("");
 			const [settingsReady, setSettingsReady] = react.useState(false);
 			const [restarting, setRestarting] = react.useState(false);
+			// 状态灯：运行=绿；卡顿/资源紧张、崩溃/未启动=红。
+			const [errorState, setErrorState] = react.useState(false);
+			const [closedState, setClosedState] = react.useState(false);
+			const [lagging, setLagging] = react.useState(false);
+			const everReadyRef = react.useRef(false);
+			const healthRef = react.useRef({ dropped: 0 });
 
 			const rootRef = react.useRef(null);
 			const wsRef = react.useRef(null);
 			// 用户点了「关闭浏览器」后，不再自动重连（否则 3 秒后又会把无头拉起来）。
-			const closedByUserRef = react.useRef(false);
+			const closedByUserRef = react.useRef(true);
 			const canvasRef = react.useRef(null);
 			const lastSent = react.useRef({ width: 0, height: 0 });
 			const frameRef = react.useRef({ width: 1280, height: 800 });
@@ -247,7 +257,7 @@ window.__ModuleLoader__.load({
 				ws.onmessage = (event) => {
 					let message;
 					try { message = JSON.parse(event.data); } catch (e) { return; }
-					if (message.op === "ready") { setReady(true); setStatus(`已连接${message.browser ? ` ${message.browser}` : ""}`); return; }
+					if (message.op === "ready") { setReady(true); setErrorState(false); setClosedState(false); everReadyRef.current = true; setStatus(`已连接${message.browser ? ` ${message.browser}` : ""}`); return; }
 					if (message.op === "meta" && typeof message.url === "string") { setUrl(message.url); return; }
 					if (message.op === "title" && typeof message.title === "string") { setTitle(message.title); return; }
 					if (message.op === "zoom" && typeof message.zoom === "number") {
@@ -255,7 +265,7 @@ window.__ModuleLoader__.load({
 						setZoom(message.zoom);
 						return;
 					}
-					if (message.op === "error") { setStatus(`错误：${message.message}`); return; }
+					if (message.op === "error") { setErrorState(true); setStatus(`错误：${message.message}`); return; }
 					if (message.op === "pong") {
 						const sent = message.t;
 						if (typeof sent === "number") {
@@ -276,7 +286,7 @@ window.__ModuleLoader__.load({
 						paintRef.current(message.jpeg);
 					}
 				};
-				ws.onclose = () => { setConnected(false); setReady(false); setStatus("连接已断开"); wsRef.current = null; };
+				ws.onclose = () => { setConnected(false); setReady(false); setErrorState(false); setStatus("连接已断开"); wsRef.current = null; };
 				ws.onerror = () => setStatus("WebSocket 出错");
 			}, [settings, url, send]);
 			connectRef.current = connect;
@@ -300,6 +310,7 @@ window.__ModuleLoader__.load({
 							if (cancelled || wsRef.current !== null || closedByUserRef.current) return;
 							if (data !== null && data.closed === true) {
 								closedByUserRef.current = true;
+								setClosedState(true);
 								setStatus("浏览器已关闭");
 								return;
 							}
@@ -516,6 +527,14 @@ window.__ModuleLoader__.load({
 					.then((data) => {
 						if (data.ok !== true) { setProbeNote("状态查询失败"); return; }
 						const st = data.stats ?? {};
+						setClosedState(data.closed === true);
+						// 卡顿/资源紧张：丢帧计数在增长，或面板↔Host 往返延迟偏高。
+						const dropped = Number(st.dropped) || 0;
+						const prev = healthRef.current.dropped;
+						healthRef.current.dropped = dropped;
+						const rtt = statsRef.current.rtt;
+						const avgRtt = rtt.length === 0 ? 0 : rtt.reduce((a, b) => a + b, 0) / rtt.length;
+						setLagging(dropped > prev || avgRtt > 150);
 						setProbeNote(data.reachable === true
 							? `可达 · ${data.browser ?? ""}${data.protocol ? ` · 协议 ${data.protocol}` : ""}`
 								+ (typeof st.dropped === "number" ? ` · 丢帧 ${st.dropped}` : "")
@@ -523,6 +542,13 @@ window.__ModuleLoader__.load({
 					})
 					.catch(() => setProbeNote("状态查询失败"));
 			}, []);
+
+			// 每 2.5 秒探一次状态，用来更新状态灯（丢帧/延迟/是否已关闭）。
+			react.useEffect(() => {
+				if (!settingsReady) return undefined;
+				const timer = setInterval(() => probe(), 2500);
+				return () => clearInterval(timer);
+			}, [settingsReady, probe]);
 
 			const postSettings = (body) => {
 				setSaving(true);
@@ -573,6 +599,7 @@ window.__ModuleLoader__.load({
 
 			const openBrowser = () => {
 				closedByUserRef.current = false;
+				setClosedState(false);
 				setSavedNote("正在打开浏览器…");
 				fetch("/dsh-browser/control", {
 					method: "POST",
@@ -603,6 +630,7 @@ window.__ModuleLoader__.load({
 					.then((result) => {
 						if (result === null || result.ok !== true) { closedByUserRef.current = false; setSavedNote(`关闭失败：${result && result.error ? result.error : "未知错误"}`); return; }
 						setSavedNote(result.note || "浏览器已关闭");
+						setClosedState(true);
 						try { wsRef.current?.close(); } catch (e) {}
 						wsRef.current = null;
 						setConnected(false);
@@ -637,6 +665,15 @@ window.__ModuleLoader__.load({
 				probe();
 			};
 
+			// 状态灯：运行中=绿；卡顿/资源紧张、崩溃/未启动=红。
+			const health = (() => {
+				if (lagging) return { level: "bad", label: "卡顿 · 资源紧张" };
+				if (connected && ready && !errorState) return { level: "ok", label: "运行中" };
+				if (connected && !ready) return { level: "bad", label: errorState ? "连接失败" : "连接中…" };
+				if (closedState) return { level: "bad", label: "已关闭" };
+				return { level: "bad", label: everReadyRef.current ? "崩溃 / 已断开" : "未启动" };
+			})();
+
 			return h("div", {
 				ref: rootRef,
 				className: "wb-root",
@@ -664,7 +701,9 @@ window.__ModuleLoader__.load({
 					h("button", { className: "wb-btn", type: "button", onClick: () => applyZoom(zoom + 0.1), title: "放大（Ctrl +）", disabled: zoom >= MAX_ZOOM }, "+"),
 					connected
 						? h("button", { className: "wb-btn", type: "button", onClick: () => { wsRef.current?.close(); } }, "断开")
-						: h("button", { className: "wb-btn", type: "button", onClick: manualConnect }, "重连"),
+						: closedState
+							? h("button", { className: "wb-btn wb-btn-main", type: "button", onClick: openBrowser, title: "启动浏览器并连接" }, "打开")
+							: h("button", { className: "wb-btn", type: "button", onClick: manualConnect }, "重连"),
 					h("button", { className: `wb-btn${panelOpen ? " wb-on" : ""}`, type: "button", onClick: openPanel, title: "设置" }, "⚙")),
 				h("div", { className: "wb-stage" },
 					h("canvas", {
@@ -681,9 +720,11 @@ window.__ModuleLoader__.load({
 						},
 					}),
 					connected ? null : h("div", { className: "wb-hint" },
-						"点「重连」后连接并显示画面。",
+						closedState ? "浏览器已关闭，不占用资源。" : "点「重连」后连接并显示画面。",
 						h("br"), h("br"),
-						"默认连本机 127.0.0.1:9222，没在跑时插件会自动启动自带的 chrome-headless-shell。",
+						closedState
+							? "点上方「打开」启动浏览器后连接。"
+							: "默认连本机 127.0.0.1:9222；本地无头由插件按需启动。",
 						h("br"),
 						"也可以把 CDP 地址改成别的机器（远程 Chrome 需 --remote-debugging-address=0.0.0.0）。",
 						h("br"), h("br"),
@@ -789,7 +830,10 @@ window.__ModuleLoader__.load({
 						h("button", { className: "wb-btn", type: "button", disabled: saving, onClick: resetSettings, title: "恢复默认设置并保存" }, "重置"),
 						h("button", { className: "wb-btn wb-btn-main", type: "button", disabled: saving, onClick: saveSettings }, saving ? "保存中…" : "保存"))) : null,
 				h("div", { className: "wb-status" },
-					`${status}${title ? ` · ${title}` : ""}${url ? ` · ${url}` : ""} · ${stats.fps}fps ${stats.frameKb}KB ${stats.rttMs}ms`));
+					h("span", { className: "wb-dot" + (health.level === "ok" ? " is-ok" : " is-bad"), title: health.label }),
+					h("span", { className: "wb-health" }, health.label),
+					h("span", { className: "wb-status-text" },
+						`${status}${title ? ` · ${title}` : ""}${url ? ` · ${url}` : ""} · ${stats.fps}fps ${stats.frameKb}KB ${stats.rttMs}ms`)));
 		}
 
 		function apply(ctx) {

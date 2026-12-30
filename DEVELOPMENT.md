@@ -18,9 +18,12 @@ tools/fetch-headless.mjs  从 npm 镜像下载 chrome-headless-shell 到 headles
                               chrome-headless-shell（127.0.0.1:9222，或远程 CDP）
 ```
 
-- 默认 `cdpUrl = http://127.0.0.1:9222`；地址是本地回环且 CDP 没响应时，
+- 默认 `cdpUrl = http://127.0.0.1:9222`；**浏览器默认关闭**（`browserClosed=true`），用户点「打开」/「重启」才启动。打开后地址是本地回环且 CDP 没响应时，
   Host 启动内置无头浏览器（`--remote-debugging-address=127.0.0.1`，只监听本机）。
-- 离开面板 60 秒且无连接时自动停掉无头浏览器；插件卸载时也会 kill。
+- 离开面板 60 秒且无连接时自动停掉无头浏览器（`closed` 标记不变，下次连接仍会按需拉起）；插件卸载时也会 kill。
+- `closed=true` 时 WS 升级不再 `ensure()`；`/dsh-browser/control` 的 `close` 会断开所有面板连接，前端自动连接前先查 `/status` 的 `closed`。
+- 新页面默认背景用 `Emulation.setDefaultBackgroundColorOverride` 设成 `#0b0b0c`，重连后空白页不再闪白。
+- 状态灯（客户端）：绿=运行中；红=卡顿/资源紧张（`stats.dropped` 增长或 rtt>150ms）、已关闭、未启动/崩溃。
 - 远程 CDP 地址（非 127.0.0.1/localhost）不会启动本地浏览器，只做连接器。
 
 ## Host 路由
