@@ -1090,7 +1090,7 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 							},
 						},
 							h("option", { value: "jpeg" }, "JPEG 直接（推荐：大画面/视频）"),
-							h("option", { value: "webp" }, "WebP 直接（小页面/文字页省带宽）"),
+							h("option", { value: "webp" }, "WebP（省带宽 · 视频会掉帧）"),
 							h("option", { value: "png" }, "PNG 直接（无损）"),
 							h("option", { value: "png>webp" }, "PNG→WebP 中转压缩（弱网首选）"))),
 					h("div", { className: "wb-row" },
