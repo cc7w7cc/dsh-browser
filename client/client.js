@@ -80,6 +80,14 @@ select.wb-field:hover{border-color:var(--dsw-alias-border-l1)}
 			document.head.appendChild(el);
 		}
 
+		/** CDP 地址是否指向本机（决定「关闭/打开」是否归本插件管）。 */
+		function isLocalCdpUrl(url) {
+			try {
+				const hostName = new URL(url).hostname;
+				return hostName === "127.0.0.1" || hostName === "localhost" || hostName === "::1" || hostName === "[::1]";
+			} catch (e) { return false; }
+		}
+
 		function clamp(value, min, max, fallback) {
 			const number = Number(value);
 			if (!Number.isFinite(number)) return fallback;
@@ -435,8 +443,15 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 			}, [settings, url, send, pushPcm, ensureAudio]);
 			connectRef.current = connect;
 			// 手动重连 / 打开浏览器：清掉「用户已关闭」标记再连。
+			// 换 CDP 地址后重新评估「是否本地已关闭」状态：远程地址不受本地关闭标记影响。
+			react.useEffect(() => {
+				if (!isLocalCdpUrl(settings.cdpUrl)) { setClosedState(false); closedByUserRef.current = false; }
+			}, [settings.cdpUrl]);
+
 			const manualConnect = () => {
-				if (closedState) { setStatus("浏览器已关闭，先到 ⚙ 里点「打开」"); return; }
+				// 只有「本地内置无头且用户关过」才需要先去设置里点「打开」；
+				// 连远程 CDP 时插件本来就是纯连接器，直接连。
+				if (closedState && isLocalCdpUrl(settings.cdpUrl)) { setStatus("浏览器已关闭，先到 ⚙ 里点「打开」"); return; }
 				closedByUserRef.current = false;
 				manualDisconnectRef.current = false;
 				connectRef.current();
@@ -466,7 +481,7 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 						.then((response) => (response.ok ? response.json() : null))
 						.then((data) => {
 							if (cancelled || wsRef.current !== null || closedByUserRef.current) return;
-							if (data !== null && data.closed === true) {
+							if (data !== null && data.closed === true && isLocalCdpUrl(settings.cdpUrl)) {
 								closedByUserRef.current = true;
 								setClosedState(true);
 								setStatus("浏览器已关闭");
@@ -678,7 +693,8 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 					.then((data) => {
 						if (data.ok !== true) { setProbeNote("状态查询失败"); return; }
 						const st = data.stats ?? {};
-						setClosedState(data.closed === true);
+						const closedForLocal = data.closed === true && isLocalCdpUrl(settings.cdpUrl);
+						setClosedState(closedForLocal);
 						// 卡顿/资源紧张：丢帧计数在增长，或面板↔Host 往返延迟偏高。
 						const dropped = Number(st.dropped) || 0;
 						const prev = healthRef.current.dropped;
@@ -690,10 +706,10 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 						setProbeNote(data.reachable === true
 							? `${data.browser ?? "运行中"} · ${sampled.fps}fps · 带宽 ${sampled.bandwidthKb}KB/s · 延迟 ${sampled.rttMs}ms`
 								+ (typeof st.dropped === "number" && st.dropped > 0 ? ` · 丢帧 ${st.dropped}` : "")
-							: (data.closed === true ? "已关闭（到 ⚙ 里点「打开」启动）" : (data.error ?? "不可达")));
+							: (closedForLocal ? "已关闭（到 ⚙ 里点「打开」启动）" : (data.error ?? "不可达")));
 					})
 					.catch(() => setProbeNote("状态查询失败"));
-			}, []);
+			}, [settings.cdpUrl]);
 
 			// 每 2.5 秒探一次状态，用来更新状态灯（丢帧/延迟/是否已关闭）。
 			react.useEffect(() => {
@@ -716,9 +732,19 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 						setSaving(false);
 						if (result === null || result.settings === undefined) { setSavedNote("保存失败"); return; }
 						probe();
+						const cdpChanged = result.settings.cdpUrl !== settings.cdpUrl;
 						setSettings(result.settings);
 						setDraft(result.settings);
 						setSavedNote(result.restarting === true ? "已保存 · 正在重启浏览器使声卡生效" : (result.settings.audioOutput === "none" ? "已保存 · 声音已关闭" : "已保存"));
+						// 换了 CDP 地址：旧 WS 连的是旧地址，立刻断开重连到新地址。
+						if (cdpChanged) {
+							closedByUserRef.current = false;
+							manualDisconnectRef.current = false;
+							try { wsRef.current?.close(); } catch (e) {}
+							wsRef.current = null;
+							setTimeout(() => { connectRef.current?.(); }, 250);
+							return;
+						}
 						send({ op: "quality", quality: result.settings.quality });
 						applyZoom(result.settings.zoom);
 						hiDpiRef.current = result.settings.hiDpi === true;
