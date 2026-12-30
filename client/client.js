@@ -21,7 +21,7 @@ window.__ModuleLoader__.load({
 		const STATUS_PATH = "/dsh-browser/status";
 
 		/** Same defaults as the host: settings.json wins once it is fetched. */
-		const DEFAULT_SETTINGS = { cdpUrl: "http://127.0.0.1:9222", quality: 30, width: 1920, height: 1080, zoom: 1, hiDpi: false, concurrency: 1, fps: 0, audioOutput: "panel", audioQuality: "high" };
+		const DEFAULT_SETTINGS = { cdpUrl: "http://127.0.0.1:9222", quality: 80, width: 1920, height: 1080, zoom: 1, hiDpi: false, concurrency: 1, fps: 0, audioOutput: "panel", audioQuality: "high", codec: "webp" };
 
 		const MIN_ZOOM = 0.5;
 		const MAX_ZOOM = 2;
@@ -345,15 +345,16 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 			// Frame drawing: at most one decode in flight; while it runs only the
 			// newest frame is kept. A slow decode used to queue every frame, which is
 			// what made the picture lag behind clicks.
-			const paint = react.useCallback((jpeg) => {
+			const paint = react.useCallback((jpeg, mime) => {
 				const canvas = canvasRef.current;
 				if (canvas === null) return;
-				if (drawRef.current.busy) { drawRef.current.latest = jpeg; return; }
+				const type = mime === "image/png" ? "image/png" : (mime === "image/jpeg" ? "image/jpeg" : "image/webp");
+				if (drawRef.current.busy) { drawRef.current.latest = { jpeg, mime: type }; return; }
 				drawRef.current.busy = true;
 				const finish = () => {
 					drawRef.current.busy = false;
 					const queued = drawRef.current.latest;
-					if (queued !== null) { drawRef.current.latest = null; paintRef.current(queued); }
+					if (queued !== null) { drawRef.current.latest = null; paintRef.current(queued.jpeg, queued.mime); }
 				};
 				// Draw into a buffer, then copy onto the visible canvas in one go.
 				// Resizing the visible canvas clears it; doing that mid-stream is what
@@ -375,7 +376,7 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 					if (ctx !== null) ctx.drawImage(buffer, 0, 0);
 					frameRef.current = { width, height };
 				};
-				const blob = new Blob([Uint8Array.from(atob(jpeg), (ch) => ch.charCodeAt(0))], { type: "image/jpeg" });
+				const blob = new Blob([Uint8Array.from(atob(jpeg), (ch) => ch.charCodeAt(0))], { type });
 				if (typeof createImageBitmap === "function") {
 					createImageBitmap(blob).then((bitmap) => {
 						blit(bitmap, bitmap.width, bitmap.height);
@@ -389,7 +390,7 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 					finish();
 				};
 				image.onerror = finish;
-				image.src = `data:image/jpeg;base64,${jpeg}`;
+				image.src = `data:${type};base64,${jpeg}`;
 			}, []);
 			const paintRef = react.useRef(paint);
 			paintRef.current = paint;
@@ -465,7 +466,7 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 						const frames = statsRef.current.frames;
 						frames.push({ at: now, bytes: Math.round(message.jpeg.length * 0.75) });
 						while (frames.length > 0 && frames[0].at < now - 10000) frames.shift();
-						paintRef.current(message.jpeg);
+						paintRef.current(message.jpeg, message.mime);
 					}
 				};
 				ws.onclose = () => { setConnected(false); setReady(false); setErrorState(false); setStatus("连接已断开"); wsRef.current = null; };
@@ -774,6 +775,7 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 							setTimeout(() => { connectRef.current?.(); }, 250);
 							return;
 						}
+						send({ op: "codec", codec: result.settings.codec || "webp" });
 						send({ op: "quality", quality: result.settings.quality });
 						applyZoom(result.settings.zoom);
 						hiDpiRef.current = result.settings.hiDpi === true;
@@ -786,7 +788,8 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 			const saveSettings = () => {
 				postSettings({
 					cdpUrl: draft.cdpUrl,
-					quality: Math.round(clamp(draft.quality, 1, 100, 30)),
+					quality: Math.round(clamp(draft.quality, 1, 100, 80)),
+					codec: draft.codec === "jpeg" || draft.codec === "png" ? draft.codec : "webp",
 					width: Math.round(clamp(draft.width, 320, 3840, 1920)),
 					height: Math.round(clamp(draft.height, 200, 2160, 1080)),
 					zoom: Math.round(clamp(draft.zoom, MIN_ZOOM, MAX_ZOOM, 1) * 100) / 100,
@@ -1022,11 +1025,27 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 							min: 1,
 							max: 100,
 							step: 1,
+							disabled: draft.codec === "png",
 							value: draft.quality,
-							title: "JPEG 压缩程度：数值越高越清晰、帧越大；越低压得越狠、越省带宽但更糊",
+							title: "有损画质：数值越高越清晰、帧越大（选「无损 PNG」时此项无效）",
 							onChange: (event) => setDraft((previous) => ({ ...previous, quality: Number(event.target.value) })),
 						}),
-						h("span", { className: "wb-val" }, String(draft.quality))),
+						h("span", { className: "wb-val" }, draft.codec === "png" ? "无损" : String(draft.quality))),
+					h("div", { className: "wb-row" },
+						h("span", { className: "wb-label" }, "格式"),
+						h("select", {
+							className: "wb-field",
+							value: draft.codec === "jpeg" || draft.codec === "png" ? draft.codec : "webp",
+							title: "WebP 同画质比 JPEG 小约一半（实测 1280×800：WebP80 19KB / JPEG80 36KB）；PNG 无损但更大（42KB）",
+							onChange: (event) => {
+								const next = event.target.value;
+								setDraft((previous) => ({ ...previous, codec: next }));
+								send({ op: "codec", codec: next });
+							},
+						},
+							h("option", { value: "webp" }, "WebP（推荐）"),
+							h("option", { value: "jpeg" }, "JPEG"),
+							h("option", { value: "png" }, "PNG 无损"))),
 					h("div", { className: "wb-row" },
 						h("span", { className: "wb-label" }, "高分屏清晰"),
 						h("button", {

@@ -41,7 +41,8 @@ tools/fetch-headless.mjs  从 npm 镜像下载 chrome-headless-shell 到 headles
 | 字段 | 范围 | 默认 | 说明 |
 |---|---|---|---|
 | `cdpUrl` | URL | `http://127.0.0.1:9222` | 本地或远程 CDP 地址 |
-| `quality` | 1–100 | 30 | JPEG 画质 |
+| `codec` | webp / jpeg / png | webp | 帧编码：webp（同画质比 JPEG 小约一半）、jpeg（兼容）、png（无损，体积大） |
+| `quality` | 1–100 | 80 | 有损画质（png 时忽略） |
 | `concurrency` | 1–255 | 1 | 截图回退时的并发抓帧数（连续丢帧时自动减半） |
 | `fps` | 0–120 | 0 | 帧率上限；0 = 不限；screencast 用 `everyNthFrame = round(60/fps)`，超出速率的帧直接丢 |
 | `hiDpi` | bool | false | 按 devicePixelRatio 超采样（帧体积约 ×4） |
