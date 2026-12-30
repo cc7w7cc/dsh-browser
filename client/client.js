@@ -101,7 +101,8 @@ select.wb-field:hover{border-color:var(--dsw-alias-border-l1)}
 			if (key === "png>webpll") return { codec: "png", transcodeTo: "webp", losslessWebp: true };
 			if (key === "png") return { codec: "png", transcodeTo: "none", losslessWebp: false };
 			if (key === "jpeg") return { codec: "jpeg", transcodeTo: "none", losslessWebp: false };
-			return { codec: "jpeg", transcodeTo: "none", losslessWebp: false };
+			if (key === "webp") return { codec: "webp", transcodeTo: "none", losslessWebp: false };
+			return { codec: "webp", transcodeTo: "none", losslessWebp: false };
 		}
 
 		function clamp(value, min, max, fallback) {
@@ -1081,6 +1082,9 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 							onChange: (event) => {
 								const next = parseCodecKey(event.target.value);
 								setDraft((previous) => ({ ...previous, ...next }));
+								statsRef.current.frames = [];
+								statsRef.current.rtt = [];
+								setStats({ fps: 0, frameKb: 0, rttMs: 0 });
 								send({ op: "codec", codec: next.codec });
 								send({ op: "transcode", transcodeTo: next.transcodeTo, losslessWebp: next.losslessWebp });
 							},
