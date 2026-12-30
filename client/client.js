@@ -831,7 +831,7 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 					transcodeTo: draft.transcodeTo === "webp" || draft.transcodeTo === "jpeg" ? draft.transcodeTo : "none",
 					losslessWebp: draft.losslessWebp === true,
 					bitrate: Math.round(clamp(draft.bitrate ?? 0, 0, 20000, 0)),
-					concurrency: Math.round(clamp(draft.concurrency ?? 4, 1, 255, 4)),
+					concurrency: Math.round(clamp(draft.concurrency ?? 4, 0, 20, 4)),
 					decode: draft.decode === "bitmap" ? "bitmap" : "auto",
 					width: Math.round(clamp(draft.width, 320, 3840, 1920)),
 					height: Math.round(clamp(draft.height, 200, 2160, 1080)),
@@ -1094,14 +1094,14 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 						h("input", {
 							className: "wb-range",
 							type: "range",
-							min: 1,
-							max: 255,
+							min: 0,
+							max: 20,
 							step: 1,
 							value: draft.concurrency ?? 4,
-							title: "并行抓图的数量：抓帧/编码/传输重叠，帧率高；太高会抢带宽",
+							title: "并行截图数量：0 = 关闭截图回退（只靠 screencast，最省）；1–20 = 并行抓图",
 							onChange: (event) => setDraft((previous) => ({ ...previous, concurrency: Number(event.target.value) })),
 						}),
-						h("span", { className: "wb-val" }, String(draft.concurrency ?? 4))),
+						h("span", { className: "wb-val" }, draft.concurrency > 0 ? String(draft.concurrency) : "关")),
 					h("div", { className: "wb-row" },
 						h("span", { className: "wb-label" }, "高分屏清晰"),
 						h("button", {
@@ -1145,11 +1145,11 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 						h("span", { className: "wb-note" }, savedNote),
 						h("button", { className: "wb-btn", type: "button", disabled: saving, onClick: resetSettings, title: "恢复默认设置并保存" }, "重置"),
 						h("button", { className: "wb-btn wb-btn-main", type: "button", disabled: saving, onClick: saveSettings }, saving ? "保存中…" : "保存"))) : null,
-				h("div", { className: "wb-status", title: `${status}${url ? ` · ${url}` : ""}` },
+				h("div", { className: "wb-status", title: `${status}${url ? ` · ${url}` : ""} · 单帧 ${stats.frameKb}KB` },
 					h("span", { className: "wb-dot" + (health.level === "ok" ? " is-ok" : " is-bad") }),
 					h("span", { className: "wb-health" }, health.label),
 					h("span", { className: "wb-status-text" },
-						`${stats.fps}fps · ${stats.frameKb}KB · ${stats.rttMs}ms`)));
+						`${stats.fps}fps · ${Math.round(stats.fps * stats.frameKb)}KB/s · ${stats.rttMs}ms`)));
 		}
 
 		function apply(ctx) {
