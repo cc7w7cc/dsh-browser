@@ -502,8 +502,8 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 			const logBoxRef = react.useRef(null);
 			const logSinceRef = react.useRef(0);
 
-			const pullLogs = react.useCallback(() => {
-				const since = logSinceRef.current;
+			const pullLogs = react.useCallback((full) => {
+				const since = full === true ? 0 : logSinceRef.current;
 				fetch(`/dsh-browser/logs${since > 0 ? `?since=${since}` : ""}`, { credentials: "same-origin" })
 					.then((res) => res.json())
 					.then((data) => {
@@ -511,7 +511,7 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 						if (data.entries.length > 0) {
 							const last = data.entries[data.entries.length - 1];
 							if (typeof last.at === "number") logSinceRef.current = last.at;
-							setLogLines((previous) => [...previous, ...data.entries].slice(-300));
+							setLogLines((previous) => (full === true ? data.entries : [...previous, ...data.entries]).slice(-300));
 						}
 					})
 					.catch(() => {});
@@ -519,8 +519,9 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 
 			react.useEffect(() => {
 				if (!logOpen) return undefined;
-				pullLogs();
-				const timer = setInterval(pullLogs, 1500);
+				// 先整份拉一次（所有标签共用一个环形缓冲），之后只拉增量。
+				pullLogs(true);
+				const timer = setInterval(() => pullLogs(false), 1500);
 				return () => clearInterval(timer);
 			}, [logOpen, pullLogs]);
 
