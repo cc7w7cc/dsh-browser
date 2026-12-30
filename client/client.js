@@ -60,6 +60,12 @@ select.wb-field:hover{border-color:var(--dsw-alias-border-l1)}
 .wb-val{font-variant-numeric:tabular-nums}
 .wb-range{flex:1;min-width:0;margin:0}
 .wb-val{flex:0 0 auto;width:42px;text-align:right;font-size:11px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary)}
+.wb-split{flex:0 0 10px;flex-shrink:0;cursor:row-resize;background:transparent;position:relative;touch-action:none}
+.wb-split::after{content:"";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:32px;height:3px;border-radius:2px;background:var(--dsw-alias-border-l2);opacity:.5;transition:opacity .12s ease,width .12s ease,background .12s ease}
+.wb-split:hover::after{background:var(--dsw-alias-brand-primary);opacity:1;width:52px}
+.wb-drawer{flex:0 0 auto;display:flex;flex-direction:column;overflow:hidden;background:var(--dsw-alias-bg-base);transition:height .14s ease}
+.wb-logs{flex:1;min-height:0;padding:6px 10px 8px;border-top:1px solid var(--dsw-alias-border-l1);font-size:10px;line-height:1.65;color:var(--dsw-alias-label-secondary);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;overflow:auto;white-space:pre-wrap;word-break:break-word}
+.wb-log-err{color:var(--dsw-alias-state-error-primary)}
 .wb-note{flex:1;min-width:0;font-size:11px;line-height:1.5;color:var(--dsw-alias-label-secondary);word-break:break-word}
 .wb-note.wb-warn{color:var(--dsw-alias-state-error-primary);font-weight:600}
 .wb-foot{display:flex;align-items:center;gap:6px;padding-top:10px;border-top:1px solid var(--dsw-alias-border-l1)}
@@ -141,13 +147,14 @@ select.wb-field:hover{border-color:var(--dsw-alias-border-l1)}
 			const initialUrl = params !== null && params !== undefined && typeof params.url === "string" ? params.url : "";
 			// 只有「从引导页直接打开的标签」（没有导航参数）才恢复上次的页面；
 			// 点「＋」或点链接弹出的新标签一律从空白开始，不复制别的标签的会话。
+			const fromPopup = params !== null && params !== undefined && params.fromPopup === true;
 			const restore = params !== null && params !== undefined
 				&& params.fresh !== true
 				&& typeof params.url !== "string";
 			const fresh = !restore;
 			const revision = navigation === null ? 0 : navigation.revision;
 			if (info === null) console.warn("[browser] 读不到标签导航参数，按新标签处理（从空白页开始）");
-			return h(BrowserTab, { info, initialUrl, revision, fresh });
+			return h(BrowserTab, { info, initialUrl, revision, fresh, fromPopup });
 		}
 
 		/** Map a keyboard event to a CDP dispatchKeyEvent payload. */
@@ -168,7 +175,7 @@ select.wb-field:hover{border-color:var(--dsw-alias-border-l1)}
 		 * 每个浏览器标签自带一份导航参数：`{ url }` 表示这个标签要打开哪一页，
 		 * `{ fresh: true }` 表示新开的空标签（不要回落到"上次的页面"）。
 		 */
-		function BrowserTab({ info, initialUrl, revision, fresh }) {
+		function BrowserTab({ info, initialUrl, revision, fresh, fromPopup }) {
 			const actions = info === null || info === undefined ? null : info.tab.actions;
 			const [connected, setConnected] = react.useState(false);
 			const [status, setStatus] = react.useState("未连接");
@@ -479,6 +486,95 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 
 			const connectRef = react.useRef(() => {});
 
+			// ── 日志抽屉（和终端插件一样：拖底部边缘上拉） ──
+			const LOG_KEY = "dsh-browser:log-height";
+			const LOG_SNAPS = [60, 100, 140, 200, 280];
+			const [logOpen, setLogOpen] = react.useState(false);
+			const logOpenRef = react.useRef(false);
+			const [draggingLog, setDraggingLog] = react.useState(false);
+			const [logHeight, setLogHeight] = react.useState(() => {
+				try {
+					const saved = Number(window.localStorage.getItem(LOG_KEY));
+					return Number.isFinite(saved) && saved >= 24 ? saved : 140;
+				} catch (e) { return 140; }
+			});
+			const [logLines, setLogLines] = react.useState([]);
+			const logBoxRef = react.useRef(null);
+			const logSinceRef = react.useRef(0);
+
+			const pullLogs = react.useCallback(() => {
+				const since = logSinceRef.current;
+				fetch(`/dsh-browser/logs${since > 0 ? `?since=${since}` : ""}`, { credentials: "same-origin" })
+					.then((res) => res.json())
+					.then((data) => {
+						if (data === null || data.ok !== true || !Array.isArray(data.entries)) return;
+						if (data.entries.length > 0) {
+							const last = data.entries[data.entries.length - 1];
+							if (typeof last.at === "number") logSinceRef.current = last.at;
+							setLogLines((previous) => [...previous, ...data.entries].slice(-300));
+						}
+					})
+					.catch(() => {});
+			}, []);
+
+			react.useEffect(() => {
+				if (!logOpen) return undefined;
+				pullLogs();
+				const timer = setInterval(pullLogs, 1500);
+				return () => clearInterval(timer);
+			}, [logOpen, pullLogs]);
+
+			react.useEffect(() => {
+				if (!logOpen) return;
+				const box = logBoxRef.current;
+				if (box !== null) box.scrollTop = box.scrollHeight;
+			}, [logLines, logOpen]);
+
+			const onLogSplitterDown = (event) => {
+				event.preventDefault();
+				try { event.currentTarget.setPointerCapture(event.pointerId); } catch (e) {}
+				const handle = event.currentTarget;
+				const startY = event.clientY;
+				const startHeight = logOpenRef.current ? logHeight : 0;
+				const stage = handle.parentElement;
+				const ceiling = stage === null ? 600 : Math.max(stage.clientHeight - 80, 40);
+				let latest = startHeight;
+				let frame = null;
+				setDraggingLog(true);
+				const paint = () => { frame = null; setLogHeight(latest); };
+				const move = (moveEvent) => {
+					latest = Math.min(Math.max(startHeight + (startY - moveEvent.clientY), 0), ceiling);
+					if (latest <= 16) {
+						if (logOpenRef.current) { logOpenRef.current = false; setLogOpen(false); setLogHeight(140); }
+						return;
+					}
+					if (!logOpenRef.current) { logOpenRef.current = true; setLogOpen(true); }
+					if (frame === null) frame = requestAnimationFrame(paint);
+				};
+				const up = () => {
+					if (frame !== null) { cancelAnimationFrame(frame); frame = null; }
+					window.removeEventListener("pointermove", move);
+					window.removeEventListener("pointerup", up);
+					try { handle.releasePointerCapture(event.pointerId); } catch (e) {}
+					setDraggingLog(false);
+					if (latest <= 16) { setLogOpen(false); logOpenRef.current = false; return; }
+					setLogOpen(true);
+					logOpenRef.current = true;
+					setLogHeight((value) => {
+						let best = LOG_SNAPS[0];
+						let bestDistance = Math.abs(value - best);
+						for (const stop of LOG_SNAPS) {
+							const distance = Math.abs(value - stop);
+							if (distance < bestDistance) { best = stop; bestDistance = distance; }
+						}
+						try { window.localStorage.setItem(LOG_KEY, String(best)); } catch (e) {}
+						return best;
+					});
+				};
+				window.addEventListener("pointermove", move);
+				window.addEventListener("pointerup", up);
+			};
+
 			// 从任一浏览器标签里开新标签：同一个 page kind，`multiple` 保证是独立的一份。
 			const openNewTab = react.useCallback((target) => {
 				if (actions === null || typeof actions.openTab !== "function") return;
@@ -486,8 +582,11 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 				actions.openTab(KIND, { params: wanted.length > 0 ? { url: wanted } : { fresh: true } });
 			}, [actions]);
 			const openPopupTab = react.useCallback((target) => {
-				if (typeof target === "string" && target.length > 0) openNewTab(target);
-			}, [openNewTab]);
+				if (typeof target !== "string" || target.length === 0) return;
+				if (actions === null || typeof actions.openTab !== "function") return;
+				// fromPopup: 这个标签是"点链接弹出来的"，它自己再弹窗就不再开新标签。
+				actions.openTab(KIND, { params: { url: target, fromPopup: true } });
+			}, [actions]);
 
 			const connect = react.useCallback(() => {
 				const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -505,6 +604,7 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 						op: "connect",
 						url: url.trim() || "about:blank",
 						fresh: fresh === true,
+						allowPopup: fromPopup !== true,
 						width: rect === null || rect.width < 100 ? settings.width : Math.round(rect.width),
 						height: rect === null || rect.height < 100 ? settings.height : Math.round(rect.height),
 						quality: settings.quality,
@@ -1143,6 +1243,21 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 						"也可以把 CDP 地址改成别的机器（远程 Chrome 需 --remote-debugging-address=0.0.0.0）。",
 						h("br"), h("br"),
 						"当前：", settings.cdpUrl || "未配置")),
+					// 日志抽屉：上拉展开，和终端插件里的「诊断」一样。
+					h("div", { className: "wb-split", onPointerDown: onLogSplitterDown, title: "拖动打开/收起浏览器日志" }),
+					h("div", {
+						className: "wb-drawer" + (logOpen ? " is-open" : "") + (draggingLog ? " is-dragging" : ""),
+						style: { height: logOpen ? `${logHeight}px` : "0px" },
+					},
+						logOpen
+							? h("div", { ref: logBoxRef, className: "wb-logs" },
+								logLines.length === 0
+									? h("div", null, "暂无日志（拖动这条边可以收起）")
+									: logLines.map((entry, index) => h("div", {
+										key: `${entry.at}-${index}`,
+										className: entry.level === "error" ? "wb-log-err" : undefined,
+									}, `${new Date(entry.at).toLocaleTimeString()}  ${entry.text}`)))
+							: null),
 				panelOpen ? h("div", { className: "wb-panel" },
 					h("div", { className: "wb-row" },
 						h("span", { className: "wb-label" }, "CDP 地址"),
