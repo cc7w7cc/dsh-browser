@@ -47,6 +47,7 @@ tools/fetch-headless.mjs  从 npm 镜像下载 chrome-headless-shell 到 headles
 | `hiDpi` | bool | false | 按 devicePixelRatio 超采样（帧体积约 ×4） |
 | `width` / `height` | 320–3840 / 200–2160 | 1920 / 1080 | 默认视口 |
 | `zoom` | 0.5–2 | 1 | 页面缩放（根元素 CSS zoom，跨导航保持） |
+| `audioOutput` | virtual / none / hw:X,Y | virtual | 声音输出：virtual=虚拟声卡传到面板；none=静音（`--mute-audio`）；hw:X,Y=服务端 ALSA 声卡（`/proc/asound/pcm` 扫描播放设备，无设备则静音） |
 
 ## 帧获取
 
@@ -63,6 +64,7 @@ tools/fetch-headless.mjs  从 npm 镜像下载 chrome-headless-shell 到 headles
 - Chrome 混音输出固定 **48kHz 立体声 s16le**（约 192KB/s）写进 FIFO；Host 每 20ms 读 3840 字节（落后时最多补 2 块），
   以**二进制 WS 帧**广播给面板（`ws.__audio !== false` 且 `bufferedAmount < 64KB`）；
 - 面板用 `AudioWorklet`（内联 `dsh-pcm-player`）把 Int16 转 Float32 播放，队列上限约 0.67 秒；工具栏 🔊/🔇 通过 `{op:'audio', enabled}` 开关；
+- `audioOutput=hw:X,Y` 时不用虚拟声卡，Chrome 直接 `--alsa-output-device=hw:X,Y` 输出到服务端声卡（只在服务器本机出声）；设备不存在则静音。
 - 不支持 ALSA 的机器（非 Linux）自动没有声音，其余功能不受影响。
 
 

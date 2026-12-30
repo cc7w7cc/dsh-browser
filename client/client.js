@@ -21,7 +21,7 @@ window.__ModuleLoader__.load({
 		const STATUS_PATH = "/dsh-browser/status";
 
 		/** Same defaults as the host: settings.json wins once it is fetched. */
-		const DEFAULT_SETTINGS = { cdpUrl: "http://127.0.0.1:9222", quality: 30, width: 1920, height: 1080, zoom: 1, hiDpi: false, concurrency: 1, fps: 0 };
+		const DEFAULT_SETTINGS = { cdpUrl: "http://127.0.0.1:9222", quality: 30, width: 1920, height: 1080, zoom: 1, hiDpi: false, concurrency: 1, fps: 0, audioOutput: "virtual" };
 
 		const MIN_ZOOM = 0.5;
 		const MAX_ZOOM = 2;
@@ -53,7 +53,9 @@ window.__ModuleLoader__.load({
 .wb-row{display:flex;align-items:center;gap:8px;justify-content:space-between}
 .wb-label{flex:0 0 auto;min-width:56px;font-size:11px;color:var(--dsw-alias-label-secondary)}
 .wb-field{flex:1;min-width:0;height:24px;box-sizing:border-box;padding:0 7px;font:inherit;font-size:11px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l2);border-radius:6px;outline:none}
-.wb-field:focus{border-color:var(--dsw-alias-brand-primary)}
+.wb-field:focus{border-color:var(--dsw-alias-brand-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-brand-primary) 18%,transparent)}
+select.wb-field{appearance:none;-webkit-appearance:none;padding-right:22px;cursor:pointer;background-image:linear-gradient(45deg,transparent 50%,var(--dsw-alias-label-tertiary) 50%),linear-gradient(135deg,var(--dsw-alias-label-tertiary) 50%,transparent 50%);background-position:calc(100% - 12px) 10px,calc(100% - 8px) 10px;background-size:4px 4px,4px 4px;background-repeat:no-repeat}
+select.wb-field:hover{border-color:var(--dsw-alias-border-l1)}
 .wb-range{accent-color:var(--dsw-alias-brand-primary)}
 .wb-val{font-variant-numeric:tabular-nums}
 .wb-range{flex:1;min-width:0;margin:0}
@@ -61,6 +63,11 @@ window.__ModuleLoader__.load({
 .wb-note{flex:1;min-width:0;font-size:11px;line-height:1.5;color:var(--dsw-alias-label-secondary);word-break:break-word}
 .wb-foot{display:flex;align-items:center;gap:6px;padding-top:10px;border-top:1px solid var(--dsw-alias-border-l1)}
 .wb-actions{display:flex;gap:6px;flex:1;justify-content:flex-end}
+.wb-panel::-webkit-scrollbar{width:8px}
+.wb-panel::-webkit-scrollbar-thumb{background:var(--dsw-alias-border-l2);border-radius:4px}
+.wb-panel::-webkit-scrollbar-track{background:transparent}
+.wb-panel>div[class=wb-row]:nth-of-type(4){margin-top:2px;padding-top:10px;border-top:1px solid var(--dsw-alias-border-l1)}
+.wb-panel .wb-note{color:var(--dsw-alias-label-tertiary);font-size:10px}
 .wb-foot .wb-note{flex:1;min-width:0}
 .wb-field[type=number]{min-width:64px}
 `;
@@ -128,6 +135,7 @@ window.__ModuleLoader__.load({
 			const [savedNote, setSavedNote] = react.useState("");
 			const [settingsReady, setSettingsReady] = react.useState(false);
 			const [restarting, setRestarting] = react.useState(false);
+			const [audioDevices, setAudioDevices] = react.useState([]);
 			const audioRef = react.useRef({ ctx: null, node: null, pending: [], starting: false });
 			// 二进制帧可能被拆成奇数长度，留一个字节到下一帧，保证 s16le 采样对齐。
 			const audioCarryRef = react.useRef(new Uint8Array(0));
@@ -143,6 +151,8 @@ window.__ModuleLoader__.load({
 			const wsRef = react.useRef(null);
 			// 用户点了「关闭浏览器」后，不再自动重连（否则 3 秒后又会把无头拉起来）。
 			const closedByUserRef = react.useRef(false);
+			// 用户点了「断开」后不自动重连（直到点「重连」或重新打开）。
+			const manualDisconnectRef = react.useRef(false);
 			const canvasRef = react.useRef(null);
 			const lastSent = react.useRef({ width: 0, height: 0 });
 			const frameRef = react.useRef({ width: 1280, height: 800 });
@@ -192,6 +202,7 @@ window.__ModuleLoader__.load({
 					.then((body) => {
 						if (cancelled || body === null || body.settings === undefined) return;
 						const next = { ...DEFAULT_SETTINGS, ...body.settings };
+						setAudioDevices(Array.isArray(body.devices) ? body.devices : []);
 						setSettings(next);
 						setDraft(next);
 						if (typeof next.zoom === "number") { setZoom(next.zoom); zoomRef.current = next.zoom; }
@@ -371,7 +382,7 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 					setConnected(true);
 					const canvas = canvasRef.current;
 					const rect = canvas === null ? null : canvas.getBoundingClientRect();
-					ws.send(JSON.stringify({ op: "audio", enabled: true }));
+					ws.send(JSON.stringify({ op: "audio", enabled: !document.hidden }));
 					send({
 						op: "connect",
 						url: url.trim() || "about:blank",
@@ -427,7 +438,17 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 			const manualConnect = () => {
 				if (closedState) { setStatus("浏览器已关闭，先到 ⚙ 里点「打开」"); return; }
 				closedByUserRef.current = false;
+				manualDisconnectRef.current = false;
 				connectRef.current();
+			};
+			// 断开只断开这个面板的连接，不关浏览器；之后不自动重连。
+			const disconnect = () => {
+				manualDisconnectRef.current = true;
+				try { wsRef.current?.close(); } catch (e) {}
+				wsRef.current = null;
+				setConnected(false);
+				setReady(false);
+				setStatus("已断开");
 			};
 
 			// Connect as soon as the tab opens, but only after the saved settings
@@ -439,7 +460,7 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 				let cancelled = false;
 				let timer = null;
 			const start = () => {
-					if (cancelled || wsRef.current !== null || closedByUserRef.current) return;
+					if (cancelled || wsRef.current !== null || closedByUserRef.current || manualDisconnectRef.current) return;
 					// 先问一下 Host：用户手动关过浏览器就不再自动连（刷新页面/别的标签页也遵守）。
 					fetch("/dsh-browser/status", { credentials: "same-origin" })
 						.then((response) => (response.ok ? response.json() : null))
@@ -458,13 +479,13 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 						});
 				};
 				const scheduleRetry = () => {
-					if (cancelled || closedByUserRef.current) return;
+					if (cancelled || closedByUserRef.current || manualDisconnectRef.current) return;
 					if (timer !== null) clearTimeout(timer);
 					timer = setTimeout(start, 2000);
 				};
 				start();
 				const interval = setInterval(() => {
-					if (closedByUserRef.current) return;
+					if (closedByUserRef.current || manualDisconnectRef.current) return;
 					const ws = wsRef.current;
 					if (ws === null) scheduleRetry();
 				}, 3000);
@@ -516,6 +537,17 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 					clearInterval(poll);
 				};
 			}, [ready, send]);
+
+			// 面板可见性：只有当前可见的面板听声音（Host 只给一个面板发音频）。
+			react.useEffect(() => {
+				const onVisibility = () => {
+					const ws = wsRef.current;
+					if (ws === null || ws.readyState !== WebSocket.OPEN) return;
+					ws.send(JSON.stringify({ op: "audio", enabled: !document.hidden }));
+				};
+				document.addEventListener("visibilitychange", onVisibility);
+				return () => document.removeEventListener("visibilitychange", onVisibility);
+			}, []);
 
 			// Latency probe + status numbers, once a second. Sending a ping and
 			// timing the pong separates "slow network / host" from "slow page".
@@ -686,7 +718,7 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 						probe();
 						setSettings(result.settings);
 						setDraft(result.settings);
-						setSavedNote("已保存");
+						setSavedNote(result.restarting === true ? "已保存 · 正在重启浏览器使声卡生效" : (result.settings.audioOutput === "none" ? "已保存 · 声音已关闭" : "已保存"));
 						send({ op: "quality", quality: result.settings.quality });
 						applyZoom(result.settings.zoom);
 						hiDpiRef.current = result.settings.hiDpi === true;
@@ -708,6 +740,7 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 					hiDpi: draft.hiDpi === true,
 					concurrency: Math.round(clamp(draft.concurrency ?? 1, 1, 255, 1)),
 					fps: Math.round(clamp(draft.fps ?? 0, 0, 120, 0)),
+					audioOutput: typeof draft.audioOutput === "string" && draft.audioOutput.length > 0 ? draft.audioOutput : "virtual",
 				});
 			};
 
@@ -724,6 +757,7 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 
 			const openBrowser = () => {
 				closedByUserRef.current = false;
+				manualDisconnectRef.current = false;
 				setClosedState(false);
 				setSavedNote("正在打开浏览器…");
 				fetch("/dsh-browser/control", {
@@ -769,6 +803,7 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 
 			const restartBrowser = () => {
 				closedByUserRef.current = false;
+				manualDisconnectRef.current = false;
 				setRestarting(true);
 				fetch("/dsh-browser/restart", { method: "POST", credentials: "same-origin" })
 					.then(readResult)
@@ -810,6 +845,11 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 				setSavedNote("");
 				setPanelOpen((open) => !open);
 				probe();
+				// 面板打开时重新扫一次服务端声卡（设备插拔后不用刷新页面）。
+				fetch(SETTINGS_PATH, { credentials: "same-origin" })
+					.then((response) => (response.ok ? response.json() : null))
+					.then((body) => { if (body !== null && Array.isArray(body.devices)) setAudioDevices(body.devices); })
+					.catch(() => {});
 			};
 
 			// 状态灯：运行中=绿；卡顿/资源紧张、崩溃/未启动=红。
@@ -849,7 +889,7 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 					h("button", { className: "wb-btn", type: "button", onClick: () => applyZoom(1), title: "实际大小（Ctrl 0）" }, `${Math.round(zoom * 100)}%`),
 					h("button", { className: "wb-btn", type: "button", onClick: () => applyZoom(zoom + 0.1), title: "放大（Ctrl +）", disabled: zoom >= MAX_ZOOM }, "+"),
 					connected
-						? h("button", { className: "wb-btn", type: "button", onClick: () => { wsRef.current?.close(); } }, "断开")
+						? h("button", { className: "wb-btn", type: "button", onClick: disconnect }, "断开")
 						: h("button", { className: "wb-btn", type: "button", onClick: manualConnect }, "重连"),
 					h("button", { className: `wb-btn${panelOpen ? " wb-on" : ""}`, type: "button", onClick: openPanel, title: "设置" }, "⚙")),
 				h("div", { className: "wb-stage" },
@@ -895,6 +935,18 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 							h("button", { className: "wb-btn", type: "button", onClick: openBrowser, title: "启动本地无头浏览器（远程 CDP 只探测）" }, "打开"),
 							h("button", { className: "wb-btn", type: "button", onClick: closeBrowser, title: "关闭本地无头浏览器（远程 CDP 只断开面板连接）" }, "关闭"),
 							h("button", { className: "wb-btn", type: "button", disabled: restarting, onClick: restartBrowser, title: "只重启无头浏览器（不清缓存）" }, restarting ? "重启中…" : "重启"))),
+					h("div", { className: "wb-row" },
+						h("span", { className: "wb-label" }, "声卡"),
+						h("select", {
+							className: "wb-field",
+							value: typeof draft.audioOutput === "string" && draft.audioOutput.length > 0 ? draft.audioOutput : "virtual",
+							title: "无头浏览器的声音输出：虚拟声卡会传到面板；服务端声卡只在服务器本机出声；没有声卡就静音，不影响其它功能",
+							onChange: (event) => setDraft((previous) => ({ ...previous, audioOutput: event.target.value })),
+						},
+							h("option", { value: "virtual" }, "虚拟声卡（传到面板）"),
+							...audioDevices.map((device) => h("option", { key: device.id, value: device.id }, `${device.label}（服务端出声）`)),
+							h("option", { value: "none" }, "关闭声音"))),
+					audioDevices.length === 0 ? h("div", { className: "wb-note" }, "未扫描到服务端声卡：可用虚拟声卡传到面板，或关闭声音（不影响其它功能）") : null,
 					h("div", { className: "wb-row" },
 						h("span", { className: "wb-label" }, "缓存"),
 						h("span", { className: "wb-actions" },
