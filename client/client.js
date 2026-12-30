@@ -21,7 +21,7 @@ window.__ModuleLoader__.load({
 		const STATUS_PATH = "/dsh-browser/status";
 
 		/** Same defaults as the host: settings.json wins once it is fetched. */
-		const DEFAULT_SETTINGS = { cdpUrl: "http://127.0.0.1:9222", quality: 30, width: 1920, height: 1080, zoom: 1, hiDpi: false, concurrency: 4, fps: 0, audioOutput: "none", audioQuality: "high", codec: "jpeg", transcodeTo: "none", losslessWebp: false, bitrate: 0, decode: "auto" };
+		const DEFAULT_SETTINGS = { cdpUrl: "http://127.0.0.1:9222", quality: 30, width: 1920, height: 1080, zoom: 1, hiDpi: false, concurrency: 0, fps: 0, audioOutput: "none", audioQuality: "high", codec: "jpeg", transcodeTo: "none", losslessWebp: false, bitrate: 0, decode: "auto" };
 
 		const MIN_ZOOM = 0.5;
 		const MAX_ZOOM = 2;
@@ -529,6 +529,16 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 					if (message.op === "popup" && typeof message.url === "string") {
 						// 页面里点了 target=_blank / window.open 的链接：另开一个浏览器标签去打开它。
 						openPopupTab(message.url);
+						return;
+					}
+					if (message.op === "download-url" && typeof message.url === "string") {
+						// 让"你正在看的这个浏览器"去下载：文件直接进你的下载目录。
+						const frame = document.createElement("iframe");
+						frame.style.display = "none";
+						frame.src = message.url;
+						document.body.appendChild(frame);
+						setTimeout(() => { try { frame.remove(); } catch (e) {} }, 60000);
+						setSavedNote(`已交给本机浏览器下载：${typeof message.name === "string" ? message.name : message.url}`);
 						return;
 					}
 					if (message.op === "download" && typeof message.token === "string") {
