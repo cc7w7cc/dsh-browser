@@ -128,6 +128,9 @@ window.__ModuleLoader__.load({
 			const [savedNote, setSavedNote] = react.useState("");
 			const [settingsReady, setSettingsReady] = react.useState(false);
 			const [restarting, setRestarting] = react.useState(false);
+			const [audioOn, setAudioOn] = react.useState(true);
+			const audioOnRef = react.useRef(true);
+			const audioRef = react.useRef({ ctx: null, node: null, pending: [], starting: false });
 			const [clearing, setClearing] = react.useState(false);
 			// 状态灯：运行=绿；卡顿/资源紧张、崩溃/未启动=红。
 			const [errorState, setErrorState] = react.useState(false);
@@ -204,6 +207,100 @@ window.__ModuleLoader__.load({
 				if (ws !== null && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload));
 			}, []);
 
+			// 声音：Host 用二进制 WS 帧发 48kHz 立体声 s16le PCM，这里转成 Float32
+			// 交给 AudioWorklet 播放（不依赖 <audio>，也不会被 autoplay 策略拦）。
+			const ensureAudio = react.useCallback(() => {
+				const audio = audioRef.current;
+				if (audio.ctx !== null) {
+					if (audio.ctx.state === "suspended") audio.ctx.resume?.().catch(() => {});
+					return;
+				}
+				if (audio.starting) return;
+				const Ctor = window.AudioContext || window.webkitAudioContext;
+				if (typeof Ctor !== "function") return;
+				audio.starting = true;
+				try {
+					const ctx = new Ctor({ sampleRate: 48000 });
+					audio.ctx = ctx;
+					const code = `
+class DshPcmPlayer extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.queue = [];
+    this.cur = null;
+    this.pos = 0;
+    this.port.onmessage = (event) => {
+      const data = event.data;
+      if (!(data instanceof Float32Array)) return;
+      this.queue.push(data);
+      let total = 0;
+      for (const item of this.queue) total += item.length;
+      while (total > 64000 && this.queue.length > 1) total -= this.queue.shift().length;
+    };
+  }
+  process(inputs, outputs) {
+    const out = outputs[0];
+    const left = out[0];
+    const right = out[1] || out[0];
+    for (let i = 0; i < left.length; i++) {
+      if (this.cur === null || this.pos >= this.cur.length) {
+        this.cur = this.queue.length > 0 ? this.queue.shift() : null;
+        this.pos = 0;
+      }
+      if (this.cur === null) { left[i] = 0; right[i] = 0; }
+      else {
+        const l = this.cur[this.pos] ?? 0;
+        const r = this.cur[this.pos + 1] ?? l;
+        left[i] = l; right[i] = r; this.pos += 2;
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('dsh-pcm-player', DshPcmPlayer);
+`;
+					const url = URL.createObjectURL(new Blob([code], { type: "application/javascript" }));
+					ctx.audioWorklet.addModule(url).then(() => {
+						audio.starting = false;
+						const node = new AudioWorkletNode(ctx, "dsh-pcm-player", { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
+						node.connect(ctx.destination);
+						audio.node = node;
+						for (const item of audio.pending.splice(0)) node.port.postMessage(item, [item.buffer]);
+						if (ctx.state === "suspended") ctx.resume?.().catch(() => {});
+					}).catch(() => { audio.starting = false; audio.ctx = null; });
+				} catch (error) {
+					audio.starting = false;
+					audio.ctx = null;
+				}
+			}, []);
+			const pushPcm = react.useCallback((buffer) => {
+				if (!(buffer instanceof ArrayBuffer) || buffer.byteLength < 2) return;
+				ensureAudio();
+				const audio = audioRef.current;
+				const count = Math.floor(buffer.byteLength / 2);
+				const int16 = new Int16Array(buffer, 0, count);
+				const f32 = new Float32Array(count);
+				for (let i = 0; i < count; i++) f32[i] = int16[i] / 32768;
+				if (audio.node !== null) audio.node.port.postMessage(f32, [f32.buffer]);
+				else {
+					audio.pending.push(f32);
+					if (audio.pending.length > 40) audio.pending.shift();
+				}
+			}, [ensureAudio]);
+			const toggleAudio = () => {
+				const next = !audioOnRef.current;
+				audioOnRef.current = next;
+				setAudioOn(next);
+				send({ op: "audio", enabled: next });
+				if (next) ensureAudio();
+			};
+			react.useEffect(() => () => {
+				const ctx = audioRef.current.ctx;
+				if (ctx !== null) { try { ctx.close() } catch (e) {} }
+				audioRef.current.ctx = null;
+				audioRef.current.node = null;
+			}, []);
+
 			// Frame drawing: at most one decode in flight; while it runs only the
 			// newest frame is kept. A slow decode used to queue every frame, which is
 			// what made the picture lag behind clicks.
@@ -270,6 +367,7 @@ window.__ModuleLoader__.load({
 					setConnected(true);
 					const canvas = canvasRef.current;
 					const rect = canvas === null ? null : canvas.getBoundingClientRect();
+					ws.send(JSON.stringify({ op: "audio", enabled: audioOnRef.current }));
 					send({
 						op: "connect",
 						url: url.trim() || "about:blank",
@@ -281,6 +379,11 @@ window.__ModuleLoader__.load({
 					});
 				};
 				ws.onmessage = (event) => {
+					// 二进制帧 = 音频 PCM（Host 发的）
+					if (typeof event.data !== "string") {
+						if (audioOnRef.current && event.data instanceof ArrayBuffer) pushPcm(event.data);
+						return;
+					}
 					let message;
 					try { message = JSON.parse(event.data); } catch (e) { return; }
 					if (message.op === "ready") { setReady(true); setErrorState(false); setClosedState(false); everReadyRef.current = true; setStatus(`已连接${message.browser ? ` ${message.browser}` : ""}`); return; }
@@ -314,7 +417,7 @@ window.__ModuleLoader__.load({
 				};
 				ws.onclose = () => { setConnected(false); setReady(false); setErrorState(false); setStatus("连接已断开"); wsRef.current = null; };
 				ws.onerror = () => setStatus("WebSocket 出错");
-			}, [settings, url, send]);
+			}, [settings, url, send, pushPcm, ensureAudio]);
 			connectRef.current = connect;
 			// 手动重连 / 打开浏览器：清掉「用户已关闭」标记再连。
 			const manualConnect = () => {
@@ -717,6 +820,8 @@ window.__ModuleLoader__.load({
 				className: "wb-root",
 				tabIndex: -1,
 				onMouseDown: (event) => {
+					// 用户点击一次面板后 AudioContext 就能出声（浏览器自动播放策略）。
+					ensureAudio();
 					// Clicking the picture gives the panel the keyboard.
 					if (event.target instanceof HTMLInputElement) return;
 					try { rootRef.current?.focus({ preventScroll: true }); } catch (e) {}
@@ -740,6 +845,7 @@ window.__ModuleLoader__.load({
 					connected
 						? h("button", { className: "wb-btn", type: "button", onClick: () => { wsRef.current?.close(); } }, "断开")
 						: h("button", { className: "wb-btn", type: "button", onClick: manualConnect }, "重连"),
+					h("button", { className: `wb-btn${audioOn ? " wb-on" : ""}`, type: "button", onClick: toggleAudio, title: audioOn ? "声音：开（点击静音）" : "声音：关（点击开启）" }, audioOn ? "🔊" : "🔇"),
 					h("button", { className: `wb-btn${panelOpen ? " wb-on" : ""}`, type: "button", onClick: openPanel, title: "设置" }, "⚙")),
 				h("div", { className: "wb-stage" },
 					h("canvas", {

@@ -56,7 +56,15 @@ tools/fetch-headless.mjs  从 npm 镜像下载 chrome-headless-shell 到 headles
 - 背压：`bufferedAmount > 256KB` 丢帧并把并发自动减半。
 - `Page.bringToFront` 保证新 target 不是后台页（否则 screencast 0 帧）。
 
-## 内置无头浏览器
+## 声音（Linux）
+
+- Host 启动无头时用 `ALSA_CONFIG_PATH=<tmp>/dsh-browser-asound-<pid>.conf` 把默认 ALSA 设备指到 FIFO
+  `<tmp>/dsh-browser-audio-<pid>.fifo`，并传 `--alsa-output-device=default --autoplay-policy=no-user-gesture-required`；
+- Chrome 混音输出固定 **48kHz 立体声 s16le**（约 192KB/s）写进 FIFO；Host 每 20ms 读 3840 字节（落后时最多补 2 块），
+  以**二进制 WS 帧**广播给面板（`ws.__audio !== false` 且 `bufferedAmount < 64KB`）；
+- 面板用 `AudioWorklet`（内联 `dsh-pcm-player`）把 Int16 转 Float32 播放，队列上限约 0.67 秒；工具栏 🔊/🔇 通过 `{op:'audio', enabled}` 开关；
+- 不支持 ALSA 的机器（非 Linux）自动没有声音，其余功能不受影响。
+
 
 查找顺序：`DSH_BROWSER_PATH` / `CHROME_PATH` → `<plugin>/headless/chrome-headless-shell-linux64/chrome-headless-shell`
 → `<plugin>/headless/chrome-linux64/chrome` → 系统 chromium / google-chrome → `~/.cache/ms-playwright/chromium_headless_shell-*/`。
