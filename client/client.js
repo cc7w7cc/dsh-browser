@@ -128,8 +128,6 @@ window.__ModuleLoader__.load({
 			const [savedNote, setSavedNote] = react.useState("");
 			const [settingsReady, setSettingsReady] = react.useState(false);
 			const [restarting, setRestarting] = react.useState(false);
-			const [audioOn, setAudioOn] = react.useState(true);
-			const audioOnRef = react.useRef(true);
 			const audioRef = react.useRef({ ctx: null, node: null, pending: [], starting: false });
 			// 二进制帧可能被拆成奇数长度，留一个字节到下一帧，保证 s16le 采样对齐。
 			const audioCarryRef = react.useRef(new Uint8Array(0));
@@ -300,13 +298,6 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 					if (audio.pending.length > 40) audio.pending.shift();
 				}
 			}, [ensureAudio]);
-			const toggleAudio = () => {
-				const next = !audioOnRef.current;
-				audioOnRef.current = next;
-				setAudioOn(next);
-				send({ op: "audio", enabled: next });
-				if (next) ensureAudio();
-			};
 			react.useEffect(() => () => {
 				const ctx = audioRef.current.ctx;
 				if (ctx !== null) { try { ctx.close() } catch (e) {} }
@@ -380,7 +371,7 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 					setConnected(true);
 					const canvas = canvasRef.current;
 					const rect = canvas === null ? null : canvas.getBoundingClientRect();
-					ws.send(JSON.stringify({ op: "audio", enabled: audioOnRef.current }));
+					ws.send(JSON.stringify({ op: "audio", enabled: true }));
 					send({
 						op: "connect",
 						url: url.trim() || "about:blank",
@@ -394,7 +385,7 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 				ws.onmessage = (event) => {
 					// 二进制帧 = 音频 PCM（Host 发的）
 					if (typeof event.data !== "string") {
-						if (audioOnRef.current && event.data instanceof ArrayBuffer) pushPcm(event.data);
+						if (event.data instanceof ArrayBuffer) pushPcm(event.data);
 						return;
 					}
 					let message;
@@ -860,7 +851,6 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 					connected
 						? h("button", { className: "wb-btn", type: "button", onClick: () => { wsRef.current?.close(); } }, "断开")
 						: h("button", { className: "wb-btn", type: "button", onClick: manualConnect }, "重连"),
-					h("button", { className: `wb-btn${audioOn ? " wb-on" : ""}`, type: "button", onClick: toggleAudio, title: audioOn ? "声音：开（点击静音）" : "声音：关（点击开启）" }, audioOn ? "🔊" : "🔇"),
 					h("button", { className: `wb-btn${panelOpen ? " wb-on" : ""}`, type: "button", onClick: openPanel, title: "设置" }, "⚙")),
 				h("div", { className: "wb-stage" },
 					h("canvas", {
