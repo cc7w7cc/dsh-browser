@@ -53,7 +53,7 @@ Host 只是中转：不解析页面内容，帧率/清晰度由 CDP screencast �
 | 路由 | 方法 | 说明 |
 |---|---|---|
 | `WS /dsh-browser/cdp` | upgrade | 面板 ↔ Host 的 JSON 帧通道 |
-| `/dsh-browser/status` | GET | `{running, reachable, binary, browser, cdpUrl, quality, zoom, stats:{fps,frameKb,rttMs}, error}` |
+| `/dsh-browser/status` | GET | `{running, reachable, binary, browser, cdpUrl, quality, zoom, stats:{fps,frameKb,frames}, error}` |
 | `/dsh-browser/settings` | GET | 返回 `{cdpUrl, quality, width, height, zoom}` |
 | `/dsh-browser/settings` | POST | 改上述字段（做范围裁剪后写入 `~/.dsh/browser-tab.json`） |
 
