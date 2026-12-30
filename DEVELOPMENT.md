@@ -84,6 +84,18 @@ tools/fetch-headless.mjs  从 npm 镜像下载 chrome-headless-shell 到 headles
 
 `~/.dsh/browser-profile` 里存的是登录 cookie 等会话数据，删它等于退出所有登录。
 
+## 平台能力
+
+| 能力 | Linux | macOS | Windows |
+|---|---|---|---|
+| 自带 `chrome-headless-shell` | ✅ linux64 随仓库脚本下载 | ⚠️ `node tools/fetch-headless.mjs` 取 mac-arm64/mac-x64 | ⚠️ 同上取 win64 |
+| 自动探测系统 Chrome/Edge | ✅ | ✅ `/Applications/*.app` | ✅ `Program Files` / `LOCALAPPDATA` |
+| 声音（ALSA FIFO → 面板） | ✅ 需 `python3` + `mkfifo` | ❌ 未实现（无 ALSA） | ❌ 未实现（无 ALSA） |
+
+`findHeadless()` 顺序：`DSH_BROWSER_PATH` / `CHROME_PATH` → 插件 `headless/<平台>/chrome(-headless-shell)`
+→ 系统 Chrome/Chromium/Edge → Playwright 缓存（按平台取目录名，Windows 补 `.exe`）。
+`--alsa-output-device` 只在 Linux 传；Windows 上不调用 `pkill`。
+
 ## 移植提示
 
 `chrome-headless-shell` 二进制是 Linux x64；其他平台用系统 Chrome/Chromium，或运行

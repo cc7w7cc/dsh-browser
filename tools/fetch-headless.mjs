@@ -1,8 +1,12 @@
 #!/usr/bin/env node
-// 下载 chrome-headless-shell 到插件 headless/ 目录（npm 镜像优先，国内可直连）。
-// 用法：node tools/fetch-headless.mjs [版本号]
-//   node tools/fetch-headless.mjs 162.0.8249.0
-import { mkdir, writeFile, readdir, access } from 'node:fs/promises'
+// 下载与本机匹配的 chrome-headless-shell 到插件 headless/ 目录。
+//
+//   node tools/fetch-headless.mjs              # 自动识别平台 + 取最新版本
+//   node tools/fetch-headless.mjs 162.0.8249.0 # 指定版本
+//
+// 支持的平台：linux64 / mac-arm64 / mac-x64 / win64 / win32
+// 镜像优先用国内（npmmirror），失败再走 Google 官方源。
+import { mkdir, writeFile, unlink, access } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
@@ -14,39 +18,79 @@ const MIRRORS = [
   'https://storage.googleapis.com/chrome-for-testing-public',
 ]
 
+/** 本机对应的 chrome-for-testing 平台目录名。 */
+function platformTag() {
+  if (process.platform === 'linux') return process.arch === 'arm64' ? 'linux64' : 'linux64'
+  if (process.platform === 'darwin') return process.arch === 'arm64' ? 'mac-arm64' : 'mac-x64'
+  if (process.platform === 'win32') return process.arch === 'ia32' ? 'win32' : 'win64'
+  throw new Error(`不支持的平台：${process.platform}/${process.arch}`)
+}
+
+function unzip(zipPath, dest) {
+  const cmd = process.platform === 'win32'
+    ? ['powershell', ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${zipPath}' -DestinationPath '${dest}' -Force`]]
+    : ['unzip', ['-o', '-q', zipPath, '-d', dest]]
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd[0], cmd[1], { stdio: 'inherit' })
+    child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`${cmd[0]} 退出码 ${code}`))))
+    child.on('error', reject)
+  })
+}
+
 async function latestVersion() {
   for (const base of MIRRORS) {
     try {
       const res = await fetch(`${base}/`, { signal: AbortSignal.timeout(15000) })
       if (!res.ok) continue
       const list = await res.json()
-      const names = list.map((x) => String(x.name).replace(/\/$/, '')).filter((n) => /^\d+\.\d+\.\d+\.\d+$/.test(n))
-      names.sort((a, b) => {
-        const pa = a.split('.').map(Number), pb = b.split('.').map(Number)
-        for (let i = 0; i < 4; i++) if (pa[i] !== pb[i]) return pb[i] - pa[i]
-        return 0
-      })
-      if (names[0]) return { base, version: names[0] }
-    } catch (e) { /* next mirror */ }
+      const names = list
+        .map((item) => String(item.name).replace(/\/$/, ''))
+        .filter((name) => /^\d+\.\d+\.\d+\.\d+$/.test(name))
+        .sort((a, b) => {
+          const pa = a.split('.').map(Number)
+          const pb = b.split('.').map(Number)
+          for (let i = 0; i < 4; i++) if (pa[i] !== pb[i]) return pb[i] - pa[i]
+          return 0
+        })
+      if (names[0] !== undefined) return { base, version: names[0] }
+    } catch (error) { /* 换下一个镜像 */ }
   }
-  throw new Error('无法从镜像获取版本列表')
+  throw new Error('拿不到版本列表（网络不通？）')
 }
 
-const wanted = process.argv[2]
-const { base, version } = wanted ? { base: MIRRORS[0], version: wanted } : await latestVersion()
-const zipUrl = `${base}/${version}/linux64/chrome-headless-shell-linux64.zip`
+const arg = process.argv[2]
+if (arg === '-h' || arg === '--help') {
+  console.log(`用法：
+  node tools/fetch-headless.mjs              # 自动识别平台，取最新版
+  node tools/fetch-headless.mjs 162.0.8249.0 # 指定版本
+当前平台对应：${platformTag()}`)
+  process.exit(0)
+}
+
+const tag = platformTag()
+const wanted = arg
+const source = wanted === undefined ? await latestVersion() : { base: MIRRORS[0], version: wanted }
+const fileName = `chrome-headless-shell-${tag}.zip`
+const zipUrl = `${source.base}/${source.version}/${tag}/${fileName}`
+console.log(`平台 ${tag}  版本 ${source.version}`)
 console.log(`下载 ${zipUrl}`)
 const res = await fetch(zipUrl, { signal: AbortSignal.timeout(600000) })
 if (!res.ok) throw new Error(`下载失败 HTTP ${res.status}`)
 await mkdir(TARGET, { recursive: true })
-const zipPath = join(TARGET, 'chrome-headless-shell.zip')
+const zipPath = join(TARGET, fileName)
 await writeFile(zipPath, Buffer.from(await res.arrayBuffer()))
 console.log('解压…')
-await new Promise((resolve, reject) => {
-  const p = spawn('unzip', ['-o', '-q', zipPath, '-d', TARGET], { stdio: 'inherit' })
-  p.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`unzip 退出 ${code}`))))
-  p.on('error', reject)
-})
-const { unlink } = await import('node:fs/promises')
+await unzip(zipPath, TARGET)
 await unlink(zipPath).catch(() => {})
-console.log('完成:', join(TARGET, 'chrome-headless-shell-linux64', 'chrome-headless-shell'))
+
+// 确认二进制真的在
+const exe = process.platform === 'win32' ? 'chrome-headless-shell.exe' : 'chrome-headless-shell'
+const binary = join(TARGET, `chrome-headless-shell-${tag}`, exe)
+try {
+  await access(binary)
+  console.log(`完成：${binary}`)
+  console.log('插件启动时会自动找到它；也可以用 DSH_BROWSER_PATH 指向任意 Chrome。')
+} catch (error) {
+  console.error(`解压后没找到 ${binary}，请检查压缩包结构。`)
+  process.exitCode = 1
+}
