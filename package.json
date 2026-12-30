@@ -1,0 +1,20 @@
+{
+  "name": "dsh-browser-tab",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "DeepSeek Harness 插件：右侧栏内嵌实时浏览器（headless Chrome + CDP 画面回传，可刷视频/看 GitHub，带会话）",
+  "main": "lib/index.js",
+  "license": "MIT",
+  "dependencies": { "ws": "^8.18.0" },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web", "immediately": true, "inject": ["@deepseek-ai/dsh-client-locale"] }
+  },
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./client/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": ["lib", "client", "cordis.patch.yml", "README.md"]
+}

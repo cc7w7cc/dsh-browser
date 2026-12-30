@@ -1,0 +1,604 @@
+// dsh-browser-tab client half — a right-sidebar tab that shows a real browser.
+//
+// The Host relays a Chrome DevTools Protocol session (see lib/index.js); this
+// panel draws the JPEG frames on a canvas and forwards the pointer/keyboard as
+// CDP input events. Nothing here talks to the remote browser directly, and the
+// page's cookies live in that browser, so the login session survives reloads.
+window.__ModuleLoader__.load({
+	id: "dsh-browser-tab",
+	factory: (require) => {
+		var module = { exports: {} };
+		var exports = module.exports;
+		var react = require("react");
+		var h = react.createElement;
+
+		const name = "browser-tab-client";
+		const inject = ["slots", "sidebarRightTabs", "sidebarRight"];
+		const KIND = "web-browser";
+		const TAB_ID = "dsh-browser-tab/browser";
+		const WS_PATH = "/dsh-browser/cdp";
+		const SETTINGS_PATH = "/dsh-browser/settings";
+		const STATUS_PATH = "/dsh-browser/status";
+
+		/** Same defaults as the host: settings.json wins once it is fetched. */
+		const DEFAULT_SETTINGS = { cdpUrl: "http://127.0.0.1:9222", quality: 85, width: 1280, height: 800, zoom: 1 };
+
+		const MIN_ZOOM = 0.5;
+		const MAX_ZOOM = 2;
+		const MOVE_THROTTLE_MS = 60;
+
+		const CSS = `
+.wb-root{position:absolute;inset:0;display:flex;flex-direction:column;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-size:12px;outline:none}
+.wb-root:focus-visible{outline:none}
+.wb-bar{display:flex;gap:4px;align-items:center;padding:6px 8px;border-bottom:1px solid var(--dsw-alias-border-l1);flex:0 0 auto}
+.wb-btn{appearance:none;font:inherit;cursor:pointer;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);border-radius:8px;padding:4px 9px;font-size:12px;line-height:1.4;white-space:nowrap}
+.wb-btn:hover{color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-border-l2)}
+.wb-btn:disabled{opacity:.45;cursor:default}
+.wb-btn.wb-on{color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-brand-primary)}
+.wb-url{flex:1;min-width:80px;height:28px;box-sizing:border-box;padding:0 9px;font:inherit;font-size:12px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:8px;outline:none}
+.wb-url:focus{border-color:var(--dsw-alias-brand-primary)}
+.wb-stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;background:#111;overflow:hidden;position:relative}
+.wb-canvas{width:100%;height:100%;object-fit:contain;background:#fff;cursor:default;display:block}
+.wb-hint{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:16px;font-size:12px;line-height:1.8;color:var(--dsw-alias-label-secondary)}
+.wb-hint code{background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:5px;padding:1px 5px;font-size:11px;word-break:break-all}
+.wb-status{flex:0 0 auto;padding:3px 8px;font-size:10px;color:var(--dsw-alias-label-tertiary);border-top:1px solid var(--dsw-alias-border-l1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wb-panel{position:absolute;top:40px;right:8px;z-index:5;width:260px;box-sizing:border-box;padding:10px 12px;border-radius:10px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);box-shadow:0 8px 24px rgba(0,0,0,.28);display:flex;flex-direction:column;gap:8px}
+.wb-row{display:flex;align-items:center;gap:8px;justify-content:space-between}
+.wb-label{flex:0 0 auto;font-size:11px;color:var(--dsw-alias-label-secondary)}
+.wb-field{flex:1;min-width:0;height:24px;box-sizing:border-box;padding:0 7px;font:inherit;font-size:11px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l2);border-radius:6px;outline:none}
+.wb-field:focus{border-color:var(--dsw-alias-brand-primary)}
+.wb-range{flex:1;min-width:0;margin:0}
+.wb-val{flex:0 0 auto;width:42px;text-align:right;font-size:11px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary)}
+`;
+
+		function styleOnce() {
+			if (document.getElementById("dsh-browser-tab-style") !== null) return;
+			const el = document.createElement("style");
+			el.id = "dsh-browser-tab-style";
+			el.textContent = CSS;
+			document.head.appendChild(el);
+		}
+
+		function clamp(value, min, max, fallback) {
+			const number = Number(value);
+			if (!Number.isFinite(number)) return fallback;
+			return Math.min(max, Math.max(min, number));
+		}
+
+		function browserDefinition() {
+			return {
+				id: TAB_ID,
+				kind: KIND,
+				keepMounted: true,
+				priority: "extension",
+				title: () => "浏览器",
+				guide: [{
+					id: "web-browser",
+					order: 220,
+					title: () => "网页浏览器",
+					description: () => "内嵌真实浏览器（CDP 画面），可登录/刷视频",
+				}],
+			};
+		}
+
+		/** Map a keyboard event to a CDP dispatchKeyEvent payload. */
+		function keyPayload(event, type) {
+			const payload = {
+				type,
+				key: event.key,
+				code: event.code,
+				windowsVirtualKeyCode: event.keyCode || 0,
+				nativeVirtualKeyCode: event.keyCode || 0,
+				text: type === "keyDown" && event.key.length === 1 ? event.key : undefined,
+				modifiers: (event.altKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) | (event.metaKey ? 4 : 0) | (event.shiftKey ? 8 : 0),
+			};
+			return payload;
+		}
+
+		function BrowserTab() {
+			const [connected, setConnected] = react.useState(false);
+			const [status, setStatus] = react.useState("未连接");
+			const [url, setUrl] = react.useState("");
+			const [title, setTitle] = react.useState("");
+			const [ready, setReady] = react.useState(false);
+			const [settings, setSettings] = react.useState(() => ({ ...DEFAULT_SETTINGS }));
+			const [panelOpen, setPanelOpen] = react.useState(false);
+			const [draft, setDraft] = react.useState(() => ({ ...DEFAULT_SETTINGS }));
+			const [zoom, setZoom] = react.useState(1);
+			const [stats, setStats] = react.useState({ fps: 0, frameKb: 0, rttMs: 0 });
+			const [saving, setSaving] = react.useState(false);
+			const [savedNote, setSavedNote] = react.useState("");
+			const [settingsReady, setSettingsReady] = react.useState(false);
+
+			const rootRef = react.useRef(null);
+			const wsRef = react.useRef(null);
+			const canvasRef = react.useRef(null);
+			const frameRef = react.useRef({ width: 1280, height: 800 });
+			const zoomRef = react.useRef(1);
+			const moveRef = react.useRef({ at: 0, pending: null, timer: null });
+			const drawRef = react.useRef({ busy: false, latest: null });
+			const statsRef = react.useRef({ frames: [], sent: 0, rtt: [] });
+
+			react.useEffect(() => { styleOnce(); }, []);
+
+			// Settings live in ~/.dsh/browser-tab.json, so the panel is just a view
+			// of what the host already persisted.
+			react.useEffect(() => {
+				let cancelled = false;
+				fetch(SETTINGS_PATH, { credentials: "same-origin" })
+					.then((response) => (response.ok ? response.json() : null))
+					.then((body) => {
+						if (cancelled || body === null || body.settings === undefined) return;
+						const next = { ...DEFAULT_SETTINGS, ...body.settings };
+						setSettings(next);
+						setDraft(next);
+						if (typeof next.zoom === "number") { setZoom(next.zoom); zoomRef.current = next.zoom; }
+					})
+					.catch(() => {})
+					.finally(() => { if (!cancelled) setSettingsReady(true); });
+				return () => { cancelled = true; };
+			}, []);
+
+			const send = react.useCallback((payload) => {
+				const ws = wsRef.current;
+				if (ws !== null && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload));
+			}, []);
+
+			// Frame drawing: at most one decode in flight; while it runs only the
+			// newest frame is kept. A slow decode used to queue every frame, which is
+			// what made the picture lag behind clicks.
+			const paint = react.useCallback((jpeg) => {
+				const canvas = canvasRef.current;
+				if (canvas === null) return;
+				if (drawRef.current.busy) { drawRef.current.latest = jpeg; return; }
+				drawRef.current.busy = true;
+				const finish = () => {
+					drawRef.current.busy = false;
+					const queued = drawRef.current.latest;
+					if (queued !== null) { drawRef.current.latest = null; paintRef.current(queued); }
+				};
+				const blob = new Blob([Uint8Array.from(atob(jpeg), (ch) => ch.charCodeAt(0))], { type: "image/jpeg" });
+				if (typeof createImageBitmap === "function") {
+					createImageBitmap(blob).then((bitmap) => {
+						if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
+						if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
+						const context = canvas.getContext("2d");
+						if (context !== null) context.drawImage(bitmap, 0, 0);
+						frameRef.current = { width: bitmap.width, height: bitmap.height };
+						bitmap.close?.();
+					}).then(finish, finish);
+					return;
+				}
+				const image = new Image();
+				image.onload = () => {
+					if (canvas.width !== image.naturalWidth) canvas.width = image.naturalWidth;
+					if (canvas.height !== image.naturalHeight) canvas.height = image.naturalHeight;
+					const context = canvas.getContext("2d");
+					if (context !== null) context.drawImage(image, 0, 0);
+					frameRef.current = { width: image.naturalWidth, height: image.naturalHeight };
+					finish();
+				};
+				image.onerror = finish;
+				image.src = `data:image/jpeg;base64,${jpeg}`;
+			}, []);
+			const paintRef = react.useRef(paint);
+			paintRef.current = paint;
+			// `connect` closes over the settings and url, so the auto-connect effect
+			// reads it through a ref: otherwise every settings change would tear the
+			// retry loop down while the live socket stays open.
+			const connectRef = react.useRef(() => {});
+
+			const connect = react.useCallback(() => {
+				const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
+				const ws = new WebSocket(`${scheme}//${window.location.host}${WS_PATH}`);
+				wsRef.current = ws;
+				setStatus("连接中…");
+				ws.binaryType = "arraybuffer";
+				ws.onopen = () => {
+					setConnected(true);
+					const canvas = canvasRef.current;
+					const rect = canvas === null ? null : canvas.getBoundingClientRect();
+					send({
+						op: "connect",
+						url: url.trim() || "about:blank",
+						width: rect === null || rect.width < 100 ? settings.width : Math.round(rect.width),
+						height: rect === null || rect.height < 100 ? settings.height : Math.round(rect.height),
+						quality: settings.quality,
+						zoom: zoomRef.current,
+						scale: Math.min(2, window.devicePixelRatio || 1),
+					});
+				};
+				ws.onmessage = (event) => {
+					let message;
+					try { message = JSON.parse(event.data); } catch (e) { return; }
+					if (message.op === "ready") { setReady(true); setStatus("已连接"); return; }
+					if (message.op === "meta" && typeof message.url === "string") { setUrl(message.url); return; }
+					if (message.op === "title" && typeof message.title === "string") { setTitle(message.title); return; }
+					if (message.op === "zoom" && typeof message.zoom === "number") {
+						zoomRef.current = message.zoom;
+						setZoom(message.zoom);
+						return;
+					}
+					if (message.op === "error") { setStatus(`错误：${message.message}`); return; }
+					if (message.op === "pong") {
+						const sent = message.t;
+						if (typeof sent === "number") {
+							const bucket = statsRef.current.rtt;
+							bucket.push(Date.now() - sent);
+							if (bucket.length > 12) bucket.shift();
+						}
+						return;
+					}
+					if (message.op === "frame" && typeof message.jpeg === "string") {
+						const now = Date.now();
+						const frames = statsRef.current.frames;
+						frames.push({ at: now, bytes: Math.round(message.jpeg.length * 0.75) });
+						while (frames.length > 0 && frames[0].at < now - 10000) frames.shift();
+						paintRef.current(message.jpeg);
+					}
+				};
+				ws.onclose = () => { setConnected(false); setReady(false); setStatus("连接已断开"); wsRef.current = null; };
+				ws.onerror = () => setStatus("WebSocket 出错");
+			}, [settings, url, send]);
+			connectRef.current = connect;
+
+			// Connect as soon as the tab opens, but only after the saved settings
+			// arrived: connecting with the defaults would ignore a saved quality/zoom.
+			// Requiring a click instead was pure friction.
+			react.useEffect(() => {
+				if (!settingsReady) return undefined;
+				if (wsRef.current !== null) return undefined;
+				let cancelled = false;
+				let timer = null;
+			const start = () => {
+					if (cancelled || wsRef.current !== null) return;
+					connectRef.current();
+				};
+				const scheduleRetry = () => {
+					if (cancelled) return;
+					if (timer !== null) clearTimeout(timer);
+					timer = setTimeout(start, 2000);
+				};
+				start();
+				const interval = setInterval(() => {
+					const ws = wsRef.current;
+					if (ws === null) scheduleRetry();
+				}, 3000);
+				return () => {
+					cancelled = true;
+					if (timer !== null) clearTimeout(timer);
+					clearInterval(interval);
+				};
+			}, [settingsReady]);
+
+			// The remote viewport follows the panel: without this the page was captured
+			// at the connect-time size and looked small inside a larger panel.
+			react.useEffect(() => {
+				if (!ready) return undefined;
+				const canvas = canvasRef.current;
+				if (canvas === null) return undefined;
+				let timer = null;
+				const sync = () => {
+					const rect = canvas.getBoundingClientRect();
+					if (rect.width < 100 || rect.height < 100) return;
+					send({
+						op: "size",
+						width: Math.round(rect.width),
+						height: Math.round(rect.height),
+						scale: Math.min(2, window.devicePixelRatio || 1),
+					});
+				};
+				const schedule = () => { if (timer !== null) clearTimeout(timer); timer = setTimeout(sync, 200); };
+				const observer = typeof ResizeObserver === "function" ? new ResizeObserver(schedule) : null;
+				observer?.observe(canvas);
+				window.addEventListener("resize", schedule);
+				schedule();
+				return () => {
+					if (timer !== null) clearTimeout(timer);
+					observer?.disconnect();
+					window.removeEventListener("resize", schedule);
+				};
+			}, [ready, send]);
+
+			// Latency probe + status numbers, once a second. Sending a ping and
+			// timing the pong separates "slow network / host" from "slow page".
+			react.useEffect(() => {
+				if (!ready) return undefined;
+				const timer = setInterval(() => {
+					send({ op: "ping", t: Date.now() });
+					const now = Date.now();
+					const frames = statsRef.current.frames;
+					while (frames.length > 0 && frames[0].at < now - 10000) frames.shift();
+					const first = frames[0];
+					const last = frames[frames.length - 1];
+					const span = first === undefined || last === undefined ? 0 : (last.at - first.at) / 1000;
+					const fps = frames.length > 1 && span > 0 ? (frames.length - 1) / Math.max(span, 0.05) : 0;
+					const bytes = frames.length === 0 ? 0 : frames.reduce((sum, f) => sum + f.bytes, 0) / frames.length;
+					const rtt = statsRef.current.rtt;
+					const rttMs = rtt.length === 0 ? 0 : rtt.reduce((sum, v) => sum + v, 0) / rtt.length;
+					const next = { fps: Math.round(fps * 10) / 10, frameKb: Math.round(bytes / 1024 * 10) / 10, rttMs: Math.round(rttMs) };
+					setStats((previous) => (previous.fps === next.fps && previous.frameKb === next.frameKb && previous.rttMs === next.rttMs ? previous : next));
+				}, 1000);
+				return () => clearInterval(timer);
+			}, [ready, send]);
+
+			// Canvas coordinate -> CDP input coordinate. The frame is scaled to fit,
+			// so the letterbox offset has to be removed first. CDP's input space is
+			// the device-metrics viewport, which is exactly the frame's pixel space,
+			// so zoom/devicePixelRatio need no extra division here.
+			const toPage = (event) => {
+				const canvas = canvasRef.current;
+				if (canvas === null) return null;
+				const rect = canvas.getBoundingClientRect();
+				if (rect.width === 0 || rect.height === 0) return null;
+				const frame = frameRef.current;
+				const fit = Math.min(rect.width / frame.width, rect.height / frame.height);
+				const renderedWidth = frame.width * fit;
+				const renderedHeight = frame.height * fit;
+				const offsetX = (rect.width - renderedWidth) / 2;
+				const offsetY = (rect.height - renderedHeight) / 2;
+				const inside = event.clientX - rect.left - offsetX;
+				const insideY = event.clientY - rect.top - offsetY;
+				if (inside < 0 || insideY < 0 || inside > renderedWidth || insideY > renderedHeight) return null;
+				return {
+					x: Math.round((inside * frame.width) / renderedWidth),
+					y: Math.round((insideY * frame.height) / renderedHeight),
+				};
+			};
+
+			// Mouse moves are coalesced to ~60ms and never queued: a missed move is
+			// replaced by the newest position instead of piling up behind the ack.
+			const onMouseMove = (event) => {
+				moveRef.current.pending = event;
+				if (moveRef.current.timer !== null) return;
+				const flush = () => {
+					moveRef.current.timer = null;
+					const pending = moveRef.current.pending;
+					moveRef.current.pending = null;
+					if (pending === null) return;
+					const point = toPage(pending);
+					if (point === null) return;
+					send({ op: "mouse", type: "mouseMoved", x: point.x, y: point.y, button: "none", buttons: 0, clickCount: 0 });
+					moveRef.current.at = Date.now();
+				};
+				const elapsed = Date.now() - moveRef.current.at;
+				if (elapsed >= MOVE_THROTTLE_MS) flush();
+				else moveRef.current.timer = setTimeout(flush, MOVE_THROTTLE_MS - elapsed);
+			};
+
+			const onMouse = (type, button = "none", buttons = 0) => (event) => {
+				const point = toPage(event);
+				if (point === null) return;
+				send({ op: "mouse", type, x: point.x, y: point.y, button, buttons, clickCount: type === "mousePressed" ? 1 : 0 });
+			};
+
+			// Zoom: buttons in the bar, the slider in the settings panel, and
+			// Ctrl+= / Ctrl+- / Ctrl+0 while the panel (not an input) has focus.
+			const applyZoom = react.useCallback((next) => {
+				const value = Math.round(clamp(next, MIN_ZOOM, MAX_ZOOM, 1) * 100) / 100;
+				zoomRef.current = value;
+				setZoom(value);
+				send({ op: "zoom", zoom: value });
+			}, [send]);
+
+			// Keys are forwarded ONLY while this panel holds focus. A window-level
+			// listener swallowed every keystroke meant for the chat box on the left —
+			// that was the "left input gets hijacked" bug.
+			react.useEffect(() => {
+				if (!ready) return undefined;
+				const root = rootRef.current;
+				if (root === null) return undefined;
+				const onKeyDown = (event) => {
+					// The address bar keeps its own keys.
+					if (event.target instanceof HTMLInputElement) return;
+					if (!root.contains(event.target) && document.activeElement !== root) return;
+					if ((event.ctrlKey || event.metaKey) && (event.key === "=" || event.key === "+")) {
+						event.preventDefault();
+						applyZoom(zoomRef.current + 0.1);
+						return;
+					}
+					if ((event.ctrlKey || event.metaKey) && (event.key === "-" || event.key === "_")) {
+						event.preventDefault();
+						applyZoom(zoomRef.current - 0.1);
+						return;
+					}
+					if ((event.ctrlKey || event.metaKey) && event.key === "0") {
+						event.preventDefault();
+						applyZoom(1);
+						return;
+					}
+					send({ op: "key", event: keyPayload(event, "keyDown") });
+					if (event.key.length === 1 || event.key === "Backspace" || event.key === "Tab") event.preventDefault();
+					event.stopPropagation();
+				};
+				const onKeyUp = (event) => {
+					if (event.target instanceof HTMLInputElement) return;
+					if (!root.contains(event.target) && document.activeElement !== root) return;
+					send({ op: "key", event: keyPayload(event, "keyUp") });
+				};
+				root.addEventListener("keydown", onKeyDown);
+				root.addEventListener("keyup", onKeyUp);
+				return () => {
+					root.removeEventListener("keydown", onKeyDown);
+					root.removeEventListener("keyup", onKeyUp);
+				};
+			}, [ready, send, applyZoom]);
+
+			const go = () => {
+				const next = url.trim();
+				if (next === "") return;
+				const target = /^[a-z]+:\/\//i.test(next) ? next : `https://${next}`;
+				setUrl(target);
+				send({ op: "nav", url: target });
+			};
+
+			const saveSettings = () => {
+				setSaving(true);
+				setSavedNote("");
+				const body = {
+					cdpUrl: draft.cdpUrl,
+					quality: Math.round(clamp(draft.quality, 30, 95, 85)),
+					width: Math.round(clamp(draft.width, 320, 3840, 1280)),
+					height: Math.round(clamp(draft.height, 200, 2160, 800)),
+					zoom: Math.round(clamp(draft.zoom, MIN_ZOOM, MAX_ZOOM, 1) * 100) / 100,
+				};
+				fetch(SETTINGS_PATH, {
+					method: "POST",
+					credentials: "same-origin",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify(body),
+				})
+					.then((response) => (response.ok ? response.json() : null))
+					.then((result) => {
+						setSaving(false);
+						if (result === null || result.settings === undefined) { setSavedNote("保存失败"); return; }
+						setSettings(result.settings);
+						setDraft(result.settings);
+						setSavedNote("已保存");
+						// Apply the live bits right away: quality restarts the screencast,
+						// zoom re-renders the page; the CDP URL takes effect on reconnect.
+						send({ op: "quality", quality: result.settings.quality });
+						applyZoom(result.settings.zoom);
+					})
+					.catch(() => { setSaving(false); setSavedNote("保存失败"); });
+			};
+
+			const openPanel = () => {
+				setDraft({ ...settings, zoom });
+				setSavedNote("");
+				setPanelOpen((open) => !open);
+			};
+
+			return h("div", {
+				ref: rootRef,
+				className: "wb-root",
+				tabIndex: -1,
+				onMouseDown: (event) => {
+					// Clicking the picture gives the panel the keyboard.
+					if (event.target instanceof HTMLInputElement) return;
+					try { rootRef.current?.focus({ preventScroll: true }); } catch (e) {}
+				},
+			},
+				h("div", { className: "wb-bar" },
+					h("button", { className: "wb-btn", type: "button", onClick: () => send({ op: "back" }), title: "后退" }, "←"),
+					h("button", { className: "wb-btn", type: "button", onClick: () => send({ op: "forward" }), title: "前进" }, "→"),
+					h("button", { className: "wb-btn", type: "button", onClick: () => send({ op: "reload" }), title: "刷新" }, "⟳"),
+					h("input", {
+						className: "wb-url",
+						value: url,
+						placeholder: "输入网址后回车",
+						spellCheck: false,
+						onChange: (event) => setUrl(event.target.value),
+						onKeyDown: (event) => { if (event.key === "Enter") go(); },
+					}),
+					h("button", { className: "wb-btn", type: "button", onClick: () => applyZoom(zoom - 0.1), title: "缩小（Ctrl -）", disabled: zoom <= MIN_ZOOM }, "−"),
+					h("button", { className: "wb-btn", type: "button", onClick: () => applyZoom(1), title: "实际大小（Ctrl 0）" }, `${Math.round(zoom * 100)}%`),
+					h("button", { className: "wb-btn", type: "button", onClick: () => applyZoom(zoom + 0.1), title: "放大（Ctrl +）", disabled: zoom >= MAX_ZOOM }, "+"),
+					connected
+						? h("button", { className: "wb-btn", type: "button", onClick: () => { wsRef.current?.close(); } }, "断开")
+						: h("button", { className: "wb-btn", type: "button", onClick: connect }, "重连"),
+					h("button", { className: `wb-btn${panelOpen ? " wb-on" : ""}`, type: "button", onClick: openPanel, title: "设置" }, "⚙")),
+				h("div", { className: "wb-stage" },
+					h("canvas", {
+						ref: canvasRef,
+						className: "wb-canvas",
+						onMouseDown: onMouse("mousePressed", "left", 1),
+						onMouseUp: onMouse("mouseReleased", "left", 0),
+						onMouseMove,
+						onWheel: (event) => {
+							event.preventDefault();
+							const point = toPage(event);
+							if (point === null) return;
+							send({ op: "wheel", x: point.x, y: point.y, deltaX: event.deltaX, deltaY: event.deltaY });
+						},
+					}),
+					connected ? null : h("div", { className: "wb-hint" },
+						"点「重连」后这里会显示真实浏览器画面。",
+						h("br"), h("br"),
+						"Host 会自己启动并连接 Chromium（CDP 127.0.0.1:9222），",
+						h("br"),
+						"画面由 Host 转发（/dsh-browser/cdp），登录会话保留在浏览器里。")),
+				panelOpen ? h("div", { className: "wb-panel" },
+					h("div", { className: "wb-row" },
+						h("span", { className: "wb-label" }, "CDP 地址"),
+						h("input", {
+							className: "wb-field",
+							value: draft.cdpUrl,
+							spellCheck: false,
+							onChange: (event) => setDraft((previous) => ({ ...previous, cdpUrl: event.target.value })),
+						})),
+					h("div", { className: "wb-row" },
+						h("span", { className: "wb-label" }, "JPEG 质量"),
+						h("input", {
+							className: "wb-range",
+							type: "range",
+							min: 60,
+							max: 95,
+							step: 1,
+							value: draft.quality,
+							onChange: (event) => setDraft((previous) => ({ ...previous, quality: Number(event.target.value) })),
+						}),
+						h("span", { className: "wb-val" }, String(draft.quality))),
+					h("div", { className: "wb-row" },
+						h("span", { className: "wb-label" }, "页面缩放"),
+						h("input", {
+							className: "wb-range",
+							type: "range",
+							min: 50,
+							max: 200,
+							step: 10,
+							value: Math.round(clamp(draft.zoom, MIN_ZOOM, MAX_ZOOM, 1) * 100),
+							onChange: (event) => setDraft((previous) => ({ ...previous, zoom: Number(event.target.value) / 100 })),
+						}),
+						h("span", { className: "wb-val" }, `${Math.round(clamp(draft.zoom, MIN_ZOOM, MAX_ZOOM, 1) * 100)}%`)),
+					h("div", { className: "wb-row" },
+						h("span", { className: "wb-label" }, "默认尺寸"),
+						h("input", {
+							className: "wb-field",
+							type: "number",
+							min: 320,
+							max: 3840,
+							value: draft.width,
+							onChange: (event) => setDraft((previous) => ({ ...previous, width: Number(event.target.value) })),
+						}),
+						h("span", { className: "wb-label" }, "×"),
+						h("input", {
+							className: "wb-field",
+							type: "number",
+							min: 200,
+							max: 2160,
+							value: draft.height,
+							onChange: (event) => setDraft((previous) => ({ ...previous, height: Number(event.target.value) })),
+						})),
+					h("div", { className: "wb-row" },
+						h("span", { className: "wb-label" }, savedNote),
+						h("button", { className: "wb-btn", type: "button", disabled: saving, onClick: saveSettings }, saving ? "保存中…" : "保存"))) : null,
+				h("div", { className: "wb-status" },
+					`${status}${title ? ` · ${title}` : ""}${url ? ` · ${url}` : ""} · ${stats.fps}fps ${stats.frameKb}KB ${stats.rttMs}ms`));
+		}
+
+		function apply(ctx) {
+			ctx.effect(() => {
+				const tabs = ctx.sidebarRightTabs;
+				if (tabs === undefined || typeof tabs.register !== "function") {
+					console.error("[browser-tab] sidebarRightTabs is unavailable");
+					return () => {};
+				}
+				return tabs.register(browserDefinition());
+			}, "browser-tab: page type");
+
+			ctx.inject(["slots"], (scope) => {
+				if (!scope || !scope.slots || typeof scope.slots.register !== "function") return;
+				scope.slots.inject("sidebar.right.pane.tab", () => scope.slots.register(
+					{ name: "sidebar.right.pane.tab", key: TAB_ID },
+					() => h(BrowserTab)));
+			});
+		}
+
+		exports.name = name;
+		exports.inject = inject;
+		exports.apply = apply;
+		exports.__test = { BrowserTab };
+		return module.exports;
+	}
+});

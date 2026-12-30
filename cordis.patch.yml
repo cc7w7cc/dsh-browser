@@ -1,0 +1,4 @@
+# 右侧栏浏览器面板：host 只做 CDP 中转，画面由面板绘制。
+- insert:
+    - id: browser-tab
+      name: 'dsh-browser-tab'
