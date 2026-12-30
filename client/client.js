@@ -940,6 +940,32 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 
 
 
+			// 清除所有数据：删整个 profile（登录态/配置/缓存），回到初始状态。
+			const wipeData = () => {
+				if (typeof window.confirm === "function" && !window.confirm("会删掉整个浏览器数据目录：所有网站的登录状态、localStorage、缓存都会清空，无法恢复。继续？")) return;
+				setClearing(true);
+				setSavedNote("正在清除所有数据…");
+				fetch("/dsh-browser/control", {
+					method: "POST",
+					credentials: "same-origin",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ action: "wipe" }),
+				})
+					.then(readResult)
+					.then((result) => {
+						setClearing(false);
+						if (result === null || result.ok !== true) { setSavedNote(`清除失败：${result && result.error ? result.error : "未知错误"}`); return; }
+						setSavedNote(result.note || "已清除所有数据");
+						closedByUserRef.current = true;
+						setClosedState(true);
+						try { wsRef.current?.close(); } catch (e) {}
+						wsRef.current = null;
+						setConnected(false);
+						setReady(false);
+					})
+					.catch(() => { setClearing(false); setSavedNote("清除失败"); });
+			};
+
 			const openPanel = () => {
 				setDraft({ ...settings, zoom });
 				setSavedNote("");
@@ -1101,7 +1127,11 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 							h("button", {
 								className: "wb-btn", type: "button", disabled: clearing, onClick: clearCache,
 								title: "只删纯缓存（Cache / Code Cache / GPU Cache / ShaderCache）；cookie、登录态、localStorage、IndexedDB 都不动",
-							}, clearing ? "清理中…" : "清理缓存"))),
+							}, clearing ? "清理中…" : "清理缓存"),
+							h("button", {
+								className: "wb-btn", type: "button", disabled: clearing, onClick: wipeData,
+								title: "删除整个浏览器数据目录：登录态、cookie、localStorage、缓存全部清空（不可恢复）",
+							}, "清除所有数据"))),
 					h("div", { className: "wb-note" },
 						"浏览器 profile 里放的是：cookie/登录态（数据）、localStorage（网站配置）、Cache/Code Cache（可删的缓存）。上面的按钮只删最后一类。"),
 					h("div", { className: "wb-row" },

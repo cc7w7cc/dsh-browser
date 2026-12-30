@@ -34,7 +34,7 @@ tools/fetch-headless.mjs  从 npm 镜像下载 chrome-headless-shell 到 headles
 | `GET /dsh-browser/status` | GET | required | `cdpUrl / quality / zoom / hiDpi / concurrency / fps / reachable / running / browser / stats` |
 | `/dsh-browser/settings` | GET/POST | required | 读写 `~/.dsh/browser.json` |
 | `/dsh-browser/restart` | POST | required | 只重启内置无头浏览器（不清缓存） |
-| `/dsh-browser/control` | POST | required | `{action:'open'|'close'|'restart'|'clear'}`：打开 / 关闭 / 重启内置无头；`clear` 只清磁盘缓存（不碰 cookie/localStorage/IndexedDB/SW） |
+| `/dsh-browser/control` | POST | required | `{action:'open'|'close'|'restart'|'clear'|'wipe'}`（wipe 删整个 profile）：打开 / 关闭 / 重启内置无头；`clear` 只清磁盘缓存（不碰 cookie/localStorage/IndexedDB/SW） |
 
 设置项（`~/.dsh/browser.json`）：
 
