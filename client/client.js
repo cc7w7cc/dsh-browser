@@ -131,6 +131,8 @@ window.__ModuleLoader__.load({
 			const [audioOn, setAudioOn] = react.useState(true);
 			const audioOnRef = react.useRef(true);
 			const audioRef = react.useRef({ ctx: null, node: null, pending: [], starting: false });
+			// 二进制帧可能被拆成奇数长度，留一个字节到下一帧，保证 s16le 采样对齐。
+			const audioCarryRef = react.useRef(new Uint8Array(0));
 			const [clearing, setClearing] = react.useState(false);
 			// 状态灯：运行=绿；卡顿/资源紧张、崩溃/未启动=红。
 			const [errorState, setErrorState] = react.useState(false);
@@ -235,7 +237,7 @@ class DshPcmPlayer extends AudioWorkletProcessor {
       this.queue.push(data);
       let total = 0;
       for (const item of this.queue) total += item.length;
-      while (total > 64000 && this.queue.length > 1) total -= this.queue.shift().length;
+      while (total > 96000 && this.queue.length > 1) total -= this.queue.shift().length;
     };
   }
   process(inputs, outputs) {
@@ -274,13 +276,24 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 				}
 			}, []);
 			const pushPcm = react.useCallback((buffer) => {
-				if (!(buffer instanceof ArrayBuffer) || buffer.byteLength < 2) return;
+				if (!(buffer instanceof ArrayBuffer) || buffer.byteLength === 0) return;
 				ensureAudio();
 				const audio = audioRef.current;
-				const count = Math.floor(buffer.byteLength / 2);
-				const int16 = new Int16Array(buffer, 0, count);
-				const f32 = new Float32Array(count);
-				for (let i = 0; i < count; i++) f32[i] = int16[i] / 32768;
+				const incoming = new Uint8Array(buffer);
+				const carry = audioCarryRef.current;
+				let data = incoming;
+				if (carry.length > 0) {
+					data = new Uint8Array(carry.length + incoming.length);
+					data.set(carry, 0);
+					data.set(incoming, carry.length);
+				}
+				const even = data.length & ~1;
+				audioCarryRef.current = even === data.length ? new Uint8Array(0) : data.slice(even);
+				if (even === 0) return;
+				const aligned = data.slice(0, even);
+				const int16 = new Int16Array(aligned.buffer, 0, even / 2);
+				const f32 = new Float32Array(even / 2);
+				for (let i = 0; i < int16.length; i++) f32[i] = int16[i] / 32768;
 				if (audio.node !== null) audio.node.port.postMessage(f32, [f32.buffer]);
 				else {
 					audio.pending.push(f32);
@@ -732,6 +745,8 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 					.then((result) => {
 						if (result === null || result.ok !== true) { closedByUserRef.current = true; setSavedNote(`打开失败：${result && result.error ? result.error : "未知错误"}`); return; }
 						setSavedNote(result.note || "浏览器已打开");
+						// 已经在运行且面板已连着：不重连、不新建页面。
+						if (result.already === true && wsRef.current !== null && wsRef.current.readyState === WebSocket.OPEN) return;
 						try { wsRef.current?.close(); } catch (e) {}
 						wsRef.current = null;
 						setTimeout(() => { connectRef.current?.(); }, 300);
