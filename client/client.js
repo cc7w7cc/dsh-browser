@@ -532,13 +532,16 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 						return;
 					}
 					if (message.op === "download-url" && typeof message.url === "string") {
-						// 让"你正在看的这个浏览器"去下载：文件直接进你的下载目录。
-						const frame = document.createElement("iframe");
-						frame.style.display = "none";
-						frame.src = message.url;
-						document.body.appendChild(frame);
-						setTimeout(() => { try { frame.remove(); } catch (e) {} }, 60000);
-						setSavedNote(`已交给本机浏览器下载：${typeof message.name === "string" ? message.name : message.url}`);
+						// 统一走 Host 代理：不依赖 CORS，也不用在远程机器上落盘。
+						const name = typeof message.name === "string" && message.name.length > 0 ? message.name : "download";
+						const href = `/dsh-browser/proxy?url=${encodeURIComponent(message.url)}&name=${encodeURIComponent(name)}`;
+						const anchor = document.createElement("a");
+						anchor.href = href;
+						anchor.download = name;
+						document.body.appendChild(anchor);
+						anchor.click();
+						anchor.remove();
+						setSavedNote(`已交给本机浏览器下载：${name}`);
 						return;
 					}
 					if (message.op === "download" && typeof message.token === "string") {
