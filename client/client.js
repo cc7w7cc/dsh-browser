@@ -21,7 +21,7 @@ window.__ModuleLoader__.load({
 		const STATUS_PATH = "/dsh-browser/status";
 
 		/** Same defaults as the host: settings.json wins once it is fetched. */
-		const DEFAULT_SETTINGS = { cdpUrl: "http://127.0.0.1:9222", quality: 80, width: 1920, height: 1080, zoom: 1, hiDpi: false, concurrency: 4, fps: 0, audioOutput: "panel", audioQuality: "high", codec: "webp", transcodeTo: "none", losslessWebp: false, bitrate: 0, decode: "auto" };
+		const DEFAULT_SETTINGS = { cdpUrl: "http://127.0.0.1:9222", quality: 80, width: 1920, height: 1080, zoom: 1, hiDpi: false, concurrency: 4, fps: 0, audioOutput: "panel", audioQuality: "high", codec: "jpeg", transcodeTo: "none", losslessWebp: false, bitrate: 0, decode: "auto" };
 
 		const MIN_ZOOM = 0.5;
 		const MAX_ZOOM = 2;
@@ -101,7 +101,7 @@ select.wb-field:hover{border-color:var(--dsw-alias-border-l1)}
 			if (key === "png>webpll") return { codec: "png", transcodeTo: "webp", losslessWebp: true };
 			if (key === "png") return { codec: "png", transcodeTo: "none", losslessWebp: false };
 			if (key === "jpeg") return { codec: "jpeg", transcodeTo: "none", losslessWebp: false };
-			return { codec: "webp", transcodeTo: "none", losslessWebp: false };
+			return { codec: "jpeg", transcodeTo: "none", losslessWebp: false };
 		}
 
 		function clamp(value, min, max, fallback) {
@@ -1085,8 +1085,8 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 								send({ op: "transcode", transcodeTo: next.transcodeTo, losslessWebp: next.losslessWebp });
 							},
 						},
-							h("option", { value: "webp" }, "WebP 直接（推荐）"),
-							h("option", { value: "jpeg" }, "JPEG 直接"),
+							h("option", { value: "jpeg" }, "JPEG 直接（推荐：大画面/视频）"),
+							h("option", { value: "webp" }, "WebP 直接（小页面/文字页省带宽）"),
 							h("option", { value: "png" }, "PNG 直接（无损）"),
 							h("option", { value: "png>webp" }, "PNG→WebP 中转压缩（弱网首选）"))),
 					h("div", { className: "wb-row" },
