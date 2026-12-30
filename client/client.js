@@ -952,16 +952,40 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 					.catch(() => {});
 			};
 
-			// 后端回显 vs 面板选择：不一致就明说，不猜。
+			// 生效校验：会话级参数看后端回显(applied)，持久化参数看已保存的 settings。
+			// 任何一项和面板上的选择不一致就红字点名，不猜。
 			const applyState = (() => {
-				if (applied === null) return { cls: "bad", text: "未知（后端还没回显）" };
-				const parts = [];
-				if (applied.codec !== codecKey(draft)) parts.push(`编码 ${applied.codec}≠${codecKey(draft)}`);
-				if (applied.quality !== Math.round(draft.quality) && applied.codec !== "png") parts.push(`画质 ${applied.quality}≠${Math.round(draft.quality)}`);
-				if (applied.concurrency !== Math.round(draft.concurrency ?? 4)) parts.push(`并发 ${applied.concurrency}≠${Math.round(draft.concurrency ?? 4)}`);
-				if (parts.length > 0) return { cls: "bad", text: `⚠ 未同步：${parts.join("，")}` };
+				const wantCodec = codecKey(draft);
+				const wantQuality = Math.round(draft.quality);
+				const wantConc = Math.round(draft.concurrency ?? 4);
+				const wantZoom = Math.round(clamp(draft.zoom, MIN_ZOOM, MAX_ZOOM, 1) * 100) / 100;
+				const wantHiDpi = draft.hiDpi === true;
+				const wantAudio = typeof draft.audioOutput === "string" && draft.audioOutput.length > 0 ? draft.audioOutput : "panel";
+				const wantAudioQ = draft.audioQuality === "low" ? "low" : "high";
+
+				const bad = [];
+				if (applied === null) bad.push("后端未回显运行配置");
+				else {
+					if (applied.codec !== wantCodec) bad.push(`编码 ${applied.codec}≠${wantCodec}`);
+					if (applied.codec !== "png" && applied.quality !== wantQuality) bad.push(`画质 ${applied.quality}≠${wantQuality}`);
+					if (applied.concurrency !== wantConc) bad.push(`并发 ${applied.concurrency}≠${wantConc}`);
+					if (Math.abs((applied.zoom ?? 1) - wantZoom) > 0.01) bad.push(`缩放 ${Math.round((applied.zoom ?? 1) * 100)}%≠${Math.round(wantZoom * 100)}%`);
+					if ((applied.hiDpi === true) !== wantHiDpi) bad.push(`高分屏 ${applied.hiDpi === true ? "开" : "关"}≠${wantHiDpi ? "开" : "关"}`);
+					if (applied.screencasting !== true) bad.push("screencast 未启动");
+				}
+				if (settings.codec !== undefined && settings.codec !== wantCodec) bad.push(`已存编码 ${settings.codec}≠${wantCodec}`);
+				if (settings.audioOutput !== wantAudio) bad.push(`声音 ${settings.audioOutput}≠${wantAudio}`);
+				if ((settings.audioQuality === "low" ? "low" : "high") !== wantAudioQ) bad.push(`音质 ${settings.audioQuality}≠${wantAudioQ}`);
+				if (settings.hiDpi === true !== wantHiDpi) bad.push(`已存高分屏 不一致`);
+
+				if (bad.length > 0) return { cls: "bad", text: `⚠ ${bad.join("，")}` };
 				const vp = applied.viewport === undefined ? "" : ` · ${applied.viewport.width}×${applied.viewport.height}`;
-				return { cls: "ok", text: `${applied.codec} q${applied.quality} · 并发 ${applied.concurrency}${vp}${applied.screencasting === true ? "" : " · screencast 未启动"}` };
+				return {
+					cls: "ok",
+					text: `${applied.codec} q${applied.quality} · 并发 ${applied.concurrency} · 缩放 ${Math.round((applied.zoom ?? 1) * 100)}%`
+						+ ` · 高分屏${applied.hiDpi === true ? "开" : "关"}${vp}`
+						+ ` · 声音 ${wantAudio === "panel" ? "面板" : wantAudio === "none" ? "关" : "本机声卡"} ${wantAudioQ === "low" ? "单声道" : "立体声"}`,
+				};
 			})();
 
 			// 状态灯：运行中=绿；卡顿/资源紧张、崩溃/未启动=红。
@@ -1072,9 +1096,14 @@ registerProcessor('dsh-pcm-player', DshPcmPlayer);
 							h("option", { value: "high" }, "高（立体声）"),
 							h("option", { value: "low" }, "低（单声道）"))),
 					h("div", { className: "wb-row" },
-						h("span", { className: "wb-label" }, "缓存"),
+						h("span", { className: "wb-label" }, "数据"),
 						h("span", { className: "wb-actions" },
-							h("button", { className: "wb-btn", type: "button", disabled: clearing, onClick: clearCache, title: "清理磁盘缓存（Cache/Code Cache/GPU Cache 等），不动 cookie 和登录态" }, clearing ? "清理中…" : "清理缓存"))),
+							h("button", {
+								className: "wb-btn", type: "button", disabled: clearing, onClick: clearCache,
+								title: "只删纯缓存（Cache / Code Cache / GPU Cache / ShaderCache）；cookie、登录态、localStorage、IndexedDB 都不动",
+							}, clearing ? "清理中…" : "清理缓存"))),
+					h("div", { className: "wb-note" },
+						"浏览器 profile 里放的是：cookie/登录态（数据）、localStorage（网站配置）、Cache/Code Cache（可删的缓存）。上面的按钮只删最后一类。"),
 					h("div", { className: "wb-row" },
 						h("span", { className: "wb-label" }, "画质"),
 						h("input", {
